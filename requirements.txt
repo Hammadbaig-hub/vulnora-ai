@@ -1,0 +1,20 @@
+# AI Bug Hunter - Python dependencies
+# Install with:  pip install -r requirements.txt   (inside the .venv)
+
+# Web API framework + server
+fastapi>=0.115,<1.0
+uvicorn>=0.32,<1.0
+
+# Database (SQLite by default; PostgreSQL via psycopg)
+sqlalchemy>=2.0.36,<2.1
+psycopg[binary]>=3.2,<4.0
+
+# Settings loaded from .env
+pydantic>=2.10,<3.0
+pydantic-settings>=2.6,<3.0
+
+# HTTP client (used by later phases and by the test client)
+httpx>=0.27,<1.0
+
+# Testing
+pytest>=8.3,<9.0
