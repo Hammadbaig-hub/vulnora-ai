@@ -38,7 +38,7 @@ class Settings(BaseSettings):
     # AI provider settings (used from Phase 4).
     ai_provider: str = "none"
     ai_base_url: str = "http://localhost:11434"
-    ai_model: str = "llama3.1:8b"
+    ai_model: str = "llama3.2:3b"
     ai_api_key: str = ""
 
 

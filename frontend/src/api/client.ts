@@ -184,6 +184,50 @@ export interface Integration {
   install_hint: string;
 }
 
+export type AIProvider = "none" | "ollama" | "openai_compatible";
+
+export interface AISettings {
+  provider: AIProvider;
+  base_url: string;
+  model: string;
+  api_key_set: boolean;
+  api_key_hint: string | null;
+  is_local: boolean;
+}
+
+export interface AITestResult {
+  ok: boolean;
+  message: string;
+  models: string[];
+  latency_ms: number;
+}
+
+export interface Hypothesis {
+  category: string;
+  title: string;
+  target_url: string;
+  rationale: string;
+  safe_checks: string[];
+  priority: "low" | "medium" | "high";
+  confidence: number;
+}
+
+export interface AIAnalysis {
+  id: number;
+  program_id: number;
+  kind: string;
+  status: "pending" | "running" | "completed" | "failed";
+  engine: string | null;
+  summary: string | null;
+  result: { summary?: string; hypotheses?: Hypothesis[] };
+  notes: string[];
+  input_stats: Record<string, number>;
+  error: string | null;
+  duration_ms: number | null;
+  created_at: string;
+  finished_at: string | null;
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -261,6 +305,20 @@ export const api = {
     return request<EndpointPage>(`/api/programs/${programId}/endpoints?${q}`);
   },
   integrations: () => request<Integration[]>("/api/integrations"),
+
+  // AI
+  aiSettings: () => request<AISettings>("/api/ai/settings"),
+  saveAISettings: (data: {
+    provider: AIProvider;
+    base_url: string;
+    model: string;
+    api_key?: string;
+    clear_api_key?: boolean;
+  }) => request<AISettings>("/api/ai/settings", { method: "PUT", body: JSON.stringify(data) }),
+  testAI: () => request<AITestResult>("/api/ai/test", { method: "POST" }),
+  startAnalysis: (programId: number) =>
+    request<AIAnalysis>(`/api/programs/${programId}/ai/analyze`, { method: "POST" }),
+  listAnalyses: (programId: number) => request<AIAnalysis[]>(`/api/programs/${programId}/ai/analyses`),
 
   checkTarget: (programId: number, target: string, method: string) =>
     request<ScopeDecision>(`/api/programs/${programId}/scope/check`, {

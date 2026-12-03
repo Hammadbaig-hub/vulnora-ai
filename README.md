@@ -14,8 +14,8 @@ configure a remote AI provider yourself.
 | 1 | Project setup, backend, database, audit log, dashboard shell | ✅ done ([guide](docs/PHASE1_SETUP.md)) |
 | 2 | Scope Manager + Scope Enforcement Engine | ✅ done ([guide](docs/PHASE2_SCOPE.md)) |
 | 3 | Reconnaissance (passive-first) + tool adapters | ✅ done ([guide](docs/PHASE3_RECON.md)) |
-| 4 | AI engine (Ollama / OpenAI-compatible, structured output) | next |
-| 5 | Safe vulnerability checks + evidence collection (with redaction) | |
+| 4 | AI engine (Ollama / OpenAI-compatible, structured output) | ✅ done ([guide](docs/PHASE4_AI.md)) |
+| 5 | Safe vulnerability checks + evidence collection (with redaction) | next |
 | 6 | False-positive analysis, duplicates, confidence | |
 | 7 | Report generator (Markdown / HTML / PDF) | |
 
@@ -32,9 +32,9 @@ vulnora AI/
 ├── scope_manager/            rules.py, parsers.py, enforcer.py, rate_limiter.py
 ├── reconnaissance/           sources.py, prober.py, fingerprint.py, engine.py
 ├── integrations/             tool adapters (subfinder)
-├── ai_engine/                Phase 4
+├── ai_engine/                providers.py, heuristics.py, analyzer.py, service.py
 ├── vulnerability_analyzer/   Phase 5
-├── evidence_collector/       Phase 5
+├── evidence_collector/       redaction.py (evidence storage in Phase 5)
 ├── false_positive_analyzer/  Phase 6
 ├── report_generator/         Phase 7
 ├── frontend/                 React + TypeScript + Tailwind dashboard

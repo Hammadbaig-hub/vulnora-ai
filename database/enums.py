@@ -50,3 +50,29 @@ class AuditDecision(StrEnum):
     ALLOWED = "allowed"
     BLOCKED = "blocked"
     INFO = "info"
+
+
+class VulnCategory(StrEnum):
+    SQLI = "sqli"
+    XSS = "xss"
+    IDOR = "idor"
+    BROKEN_ACCESS_CONTROL = "broken_access_control"
+    AUTHENTICATION = "authentication"
+    AUTHORIZATION = "authorization"
+    SSRF = "ssrf"
+    CSRF = "csrf"
+    OPEN_REDIRECT = "open_redirect"
+    SECURITY_MISCONFIGURATION = "security_misconfiguration"
+    INFORMATION_DISCLOSURE = "information_disclosure"
+    API_SECURITY = "api_security"
+    BUSINESS_LOGIC = "business_logic"
+    FILE_UPLOAD = "file_upload"
+    SESSION_MANAGEMENT = "session_management"
+    CORS_MISCONFIGURATION = "cors_misconfiguration"
+    SERVER_SIDE = "server_side"
+
+
+class Priority(StrEnum):
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"

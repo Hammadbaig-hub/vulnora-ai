@@ -12,7 +12,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from backend import __version__
-from backend.api import programs, recon, scope, system
+from backend.api import ai, programs, recon, scope, system
 from backend.config import get_settings
 from backend.logging_config import setup_logging
 from database import audit
@@ -33,6 +33,7 @@ def create_app(database: Database | None = None, http_transport=None) -> FastAPI
         db = database or Database(settings.database_url)
         db.create_all()
         app.state.database = db
+        app.state.http_transport = http_transport
         app.state.enforcer = ScopeEnforcer(db, settings.default_requests_per_second)
         app.state.recon_engine = ReconEngine(db, app.state.enforcer, transport=http_transport)
         interrupted = mark_interrupted_scans(db)
@@ -56,6 +57,7 @@ def create_app(database: Database | None = None, http_transport=None) -> FastAPI
     app.include_router(programs.router)
     app.include_router(scope.router)
     app.include_router(recon.router)
+    app.include_router(ai.router)
     return app
 
 

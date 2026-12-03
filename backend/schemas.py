@@ -246,3 +246,53 @@ class IntegrationOut(BaseModel):
     passive: bool
     description: str
     install_hint: str
+
+
+# ------------------------------------------------------------------ Phase 4: AI
+class AISettingsOut(BaseModel):
+    provider: Literal["none", "ollama", "openai_compatible"]
+    base_url: str
+    model: str
+    api_key_set: bool
+    api_key_hint: str | None
+    is_local: bool
+
+
+class AISettingsIn(BaseModel):
+    provider: Literal["none", "ollama", "openai_compatible"]
+    base_url: HttpUrl
+    model: str = Field(min_length=1, max_length=200, pattern=r"^[A-Za-z0-9._:/@+-]+$")
+    api_key: str | None = Field(default=None, max_length=500)
+    clear_api_key: bool = False
+
+    @field_validator("base_url")
+    @classmethod
+    def _no_credentials(cls, value: HttpUrl) -> HttpUrl:
+        if value.username or value.password:
+            raise ValueError("put the API key in the API key field, not in the URL")
+        return value
+
+
+class AITestOut(BaseModel):
+    ok: bool
+    message: str
+    models: list[str]
+    latency_ms: int
+
+
+class AIAnalysisOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    program_id: int
+    kind: str
+    status: str
+    engine: str | None
+    summary: str | None
+    result: dict
+    notes: list
+    input_stats: dict
+    error: str | None
+    duration_ms: int | None
+    created_at: UTCDatetime
+    finished_at: UTCDatetime | None

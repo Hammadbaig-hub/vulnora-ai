@@ -1,5 +1,7 @@
 import { Route, Routes } from "react-router";
 import Layout from "./components/Layout";
+import AIAnalysisPage from "./pages/AIAnalysis";
+import AISettings from "./pages/AISettings";
 import AuditLog from "./pages/AuditLog";
 import Dashboard from "./pages/Dashboard";
 import Programs from "./pages/Programs";
@@ -16,6 +18,8 @@ export default function App() {
         <Route path="audit" element={<AuditLog />} />
         <Route path="scope" element={<Scope />} />
         <Route path="recon" element={<Recon />} />
+        <Route path="ai" element={<AIAnalysisPage />} />
+        <Route path="ai-settings" element={<AISettings />} />
         <Route
           path="findings"
           element={

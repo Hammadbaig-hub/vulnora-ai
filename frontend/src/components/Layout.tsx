@@ -8,9 +8,11 @@ const NAV = [
   { to: "/programs", label: "Programs", phase: 1 },
   { to: "/scope", label: "Scope Manager", phase: 1 },
   { to: "/recon", label: "Reconnaissance", phase: 1 },
+  { to: "/ai", label: "AI Analysis", phase: 1 },
   { to: "/findings", label: "Findings", phase: 5 },
   { to: "/reports", label: "Reports", phase: 7 },
   { to: "/audit", label: "Audit Log", phase: 1 },
+  { to: "/ai-settings", label: "AI Settings", phase: 1 },
 ];
 
 function EmergencyStop() {
