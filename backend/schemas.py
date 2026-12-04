@@ -6,7 +6,18 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, HttpUrl, field_validator
 
-from database.enums import AuditDecision, Platform, RuleType, TargetType
+from database.enums import (
+    AuditDecision,
+    EvidenceKind,
+    FindingSource,
+    FindingStatus,
+    Platform,
+    ReportStatus,
+    RuleType,
+    Severity,
+    TargetType,
+    VulnCategory,
+)
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -19,6 +30,7 @@ UTCDatetime = Annotated[datetime, AfterValidator(_as_utc)]
 _HEADER_NAME = re.compile(r"[A-Za-z0-9!#$%&'*+.^_`|~-]{1,100}")
 # Hop-by-hop / framing headers and credentials are never set from program settings.
 _BLOCKED_HEADERS = {"host", "content-length", "transfer-encoding", "connection", "cookie", "authorization"}
+_HANDLE = r"^[A-Za-z0-9_.-]{1,200}$"
 
 
 class HealthOut(BaseModel):
@@ -37,6 +49,7 @@ class ProgramCreate(BaseModel):
     policy_notes: str | None = Field(default=None, max_length=50_000)
     # Hard upper bound of 20 rps: this tool is not a load generator.
     max_requests_per_second: float = Field(default=2.0, gt=0, le=20)
+    platform_handle: str | None = Field(default=None, pattern=_HANDLE)
 
 
 class ProgramOut(BaseModel):
@@ -50,6 +63,7 @@ class ProgramOut(BaseModel):
     max_requests_per_second: float
     allowed_methods: list[str]
     extra_headers: dict[str, str] = {}
+    platform_handle: str | None = None
     is_active: bool
     created_at: UTCDatetime
 
@@ -62,6 +76,10 @@ class ProgramOut(BaseModel):
 class ProgramUpdate(BaseModel):
     """Only the fields you send are changed."""
 
+    name: str | None = Field(default=None, min_length=2, max_length=200)
+    platform: Platform | None = None
+    program_url: HttpUrl | None = None
+    platform_handle: str | None = Field(default=None, pattern=_HANDLE)
     policy_notes: str | None = Field(default=None, max_length=50_000)
     max_requests_per_second: float | None = Field(default=None, gt=0, le=20)
     allowed_methods: list[Literal["GET", "HEAD", "OPTIONS", "POST"]] | None = Field(default=None, min_length=1)
@@ -296,3 +314,213 @@ class AIAnalysisOut(BaseModel):
     duration_ms: int | None
     created_at: UTCDatetime
     finished_at: UTCDatetime | None
+
+
+# ------------------------------------------------- Programs / dashboard summary
+class ProgramSummaryOut(BaseModel):
+    program_id: int
+    scope_rules: int
+    in_scope_rules: int
+    assets: int
+    in_scope_assets: int
+    live_assets: int
+    endpoints: int
+    scans: int
+    findings: int
+    findings_open: int
+    reports: int
+    last_scan_at: UTCDatetime | None
+
+
+class DashboardOut(BaseModel):
+    stats: "StatsOut"
+    findings_by_severity: dict[str, int]
+    findings_by_status: dict[str, int]
+    findings_by_category: dict[str, int]
+    reports_by_status: dict[str, int]
+    active_scans: int
+    emergency_stop: bool
+    activity: list[dict]               # [{"date": "YYYY-MM-DD", "actions": n, "blocked": n}]
+    programs: list[dict]               # per-program counts
+    recent_findings: list["FindingOut"]
+
+
+# ---------------------------------------------------------------- Findings
+class FindingCreate(BaseModel):
+    title: str = Field(min_length=3, max_length=300)
+    category: VulnCategory
+    severity: Severity = Severity.LOW
+    affected_url: str = Field(min_length=1, max_length=2000)
+    description: str | None = Field(default=None, max_length=20_000)
+    impact: str | None = Field(default=None, max_length=10_000)
+    steps_to_reproduce: str | None = Field(default=None, max_length=20_000)
+    remediation: str | None = Field(default=None, max_length=10_000)
+    confidence: float = Field(default=0.3, ge=0, le=1)
+    source: Literal["manual", "ai_hypothesis"] = "manual"
+
+
+class FindingUpdate(BaseModel):
+    """Only the fields you send are changed."""
+
+    title: str | None = Field(default=None, min_length=3, max_length=300)
+    category: VulnCategory | None = None
+    severity: Severity | None = None
+    status: FindingStatus | None = None
+    affected_url: str | None = Field(default=None, min_length=1, max_length=2000)
+    description: str | None = Field(default=None, max_length=20_000)
+    impact: str | None = Field(default=None, max_length=10_000)
+    steps_to_reproduce: str | None = Field(default=None, max_length=20_000)
+    remediation: str | None = Field(default=None, max_length=10_000)
+    fp_reasoning: str | None = Field(default=None, max_length=10_000)
+    confidence: float | None = Field(default=None, ge=0, le=1)
+    duplicate_of_id: int | None = None
+
+
+class FindingOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    program_id: int
+    scan_id: int | None
+    title: str
+    category: str
+    severity: Severity
+    status: FindingStatus
+    confidence: float
+    affected_url: str | None
+    description: str | None
+    impact: str | None
+    steps_to_reproduce: str | None
+    remediation: str | None
+    fp_reasoning: str | None
+    cwe: str | None
+    source: FindingSource
+    check_id: str | None
+    duplicate_of_id: int | None
+    details: dict = {}
+    evidence_count: int = 0
+    reviewed_at: UTCDatetime | None
+    created_at: UTCDatetime
+    updated_at: UTCDatetime
+
+
+class FindingPage(BaseModel):
+    total: int
+    items: list[FindingOut]
+
+
+class EvidenceOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    finding_id: int
+    kind: EvidenceKind
+    url: str
+    method: str
+    request_text: str | None
+    response_text: str | None
+    status_code: int | None
+    response_headers: dict
+    summary: str | None
+    reproduction_steps: str | None
+    scope_check: str | None
+    sha256: str | None
+    file_name: str | None
+    content_type: str | None
+    file_size: int | None
+    redacted: bool
+    captured_at: UTCDatetime
+
+
+class FindingDetailOut(FindingOut):
+    evidence: list[EvidenceOut]
+    similar: list[int] = []
+
+
+class EvidenceCreate(BaseModel):
+    kind: EvidenceKind
+    summary: str = Field(default="", max_length=2000)
+    # http
+    url: str | None = Field(default=None, max_length=2000)
+    method: str = Field(default="GET", pattern=r"^[A-Za-z]{1,10}$")
+    request_text: str | None = Field(default=None, max_length=200_000)
+    response_text: str | None = Field(default=None, max_length=200_000)
+    status_code: int | None = Field(default=None, ge=100, le=599)
+    reproduction_steps: str | None = Field(default=None, max_length=20_000)
+    # note
+    text: str | None = Field(default=None, max_length=50_000)
+    # file (base64, max size from settings)
+    file_name: str | None = Field(default=None, max_length=255)
+    content_type: str | None = Field(default=None, max_length=100)
+    content_base64: str | None = Field(default=None, max_length=12_000_000)
+
+
+class EvidenceVerifyOut(BaseModel):
+    evidence_id: int
+    intact: bool
+
+
+class ReviewIn(BaseModel):
+    use_ai: bool = True
+
+
+class ReviewOut(BaseModel):
+    verdict: str
+    confidence: float
+    reasons: list[str]
+    duplicate_candidates: list[int]
+    engine: str
+    notes: list[str]
+    finding: FindingOut
+
+
+class RecheckOut(BaseModel):
+    reproduced: bool
+    at: str
+    requests: int
+    finding: FindingOut
+
+
+# --------------------------------------------------------------- Safe checks
+class CheckInfoOut(BaseModel):
+    id: str
+    name: str
+    description: str
+    max_requests_per_target: int
+
+
+class SafeChecksIn(BaseModel):
+    checks: list[str] = Field(min_length=1, max_length=20)
+    max_requests: int = Field(default=300, ge=5, le=5000)
+    max_targets: int = Field(default=50, ge=1, le=500)
+    # The researcher must explicitly confirm the program authorizes this testing.
+    confirm_authorized: bool = False
+
+
+# ------------------------------------------------------------------- Reports
+class ReportCreate(BaseModel):
+    platform: Literal["hackerone", "bugcrowd", "generic"] | None = None
+
+
+class ReportUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=3, max_length=300)
+    content_markdown: str | None = Field(default=None, min_length=1, max_length=500_000)
+    status: ReportStatus | None = None
+
+
+class ReportOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    finding_id: int
+    program_id: int | None = None
+    title: str
+    platform: str
+    status: ReportStatus
+    content_markdown: str
+    warnings: list[str] = []
+    created_at: UTCDatetime
+    updated_at: UTCDatetime | None
+
+
+DashboardOut.model_rebuild()

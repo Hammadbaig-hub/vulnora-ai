@@ -78,7 +78,8 @@ def test_connection(config: ProviderConfig, transport: httpx.BaseTransport | Non
         models = provider.list_models()
     except ProviderError as exc:
         return {"ok": False, "message": str(exc), "models": [], "latency_ms": 0}
-    if models and config.model not in models and f"{config.model}:latest" not in models:
+    wanted = config.model.removeprefix("models/")
+    if models and wanted not in models and f"{wanted}:latest" not in models:
         hint = f" Run: ollama pull {config.model}" if config.provider == "ollama" else ""
         return {"ok": False, "message": f"Server reachable, but model '{config.model}' is not available.{hint}",
                 "models": models, "latency_ms": int((time.monotonic() - started) * 1000)}

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { api, type Asset, type EndpointPage, type Program, type ReconOptions, type Scan } from "../api/client";
+import ControlledTesting from "../components/ControlledTesting";
 import { useAsync } from "../api/useAsync";
 import { Card, ErrorBox, PageTitle } from "../components/ui";
 
@@ -40,7 +41,7 @@ export default function Recon() {
     <>
       <PageTitle
         title="Reconnaissance"
-        subtitle="Passive discovery first; active, read-only checks only on in-scope hosts, rate-limited and audited."
+        subtitle="Passive discovery first; active, read-only checks and controlled safe tests only on in-scope hosts, rate-limited and audited."
       />
       {programs.error && <ErrorBox message={programs.error} />}
       {programs.data?.length === 0 && (
@@ -78,7 +79,7 @@ export default function Recon() {
 }
 
 function ProgramRecon({ program }: { program: Program }) {
-  const scans = useAsync(() => api.listScans(program.id, 10));
+  const scans = useAsync(() => api.listScans(program.id, 10, "recon"));
   const assets = useAsync(() => api.listAssets(program.id));
   const latest = scans.data?.[0];
   const running = latest?.status === "running" || latest?.status === "pending";
@@ -114,6 +115,7 @@ function ProgramRecon({ program }: { program: Program }) {
           </div>
         </Card>
       </div>
+      <ControlledTesting program={program} reconRunning={running} />
       <AssetTable assets={assets.data} error={assets.error} />
       <EndpointBrowser programId={program.id} refreshKey={latest ? `${latest.id}-${latest.status}` : ""} />
     </div>

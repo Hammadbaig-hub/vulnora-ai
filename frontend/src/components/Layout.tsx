@@ -4,15 +4,15 @@ import { api } from "../api/client";
 import { useAsync } from "../api/useAsync";
 
 const NAV = [
-  { to: "/", label: "Dashboard", phase: 1 },
-  { to: "/programs", label: "Programs", phase: 1 },
-  { to: "/scope", label: "Scope Manager", phase: 1 },
-  { to: "/recon", label: "Reconnaissance", phase: 1 },
-  { to: "/ai", label: "AI Analysis", phase: 1 },
-  { to: "/findings", label: "Findings", phase: 5 },
-  { to: "/reports", label: "Reports", phase: 7 },
-  { to: "/audit", label: "Audit Log", phase: 1 },
-  { to: "/ai-settings", label: "AI Settings", phase: 1 },
+  { to: "/", label: "Dashboard" },
+  { to: "/programs", label: "Programs" },
+  { to: "/scope", label: "Scope Manager" },
+  { to: "/recon", label: "Reconnaissance" },
+  { to: "/ai", label: "AI Analysis" },
+  { to: "/findings", label: "Findings" },
+  { to: "/reports", label: "Reports" },
+  { to: "/audit", label: "Audit Log" },
+  { to: "/ai-settings", label: "AI Settings" },
 ];
 
 function EmergencyStop() {
@@ -74,7 +74,6 @@ export default function Layout() {
               }
             >
               {item.label}
-              {item.phase > 1 && <span className="ml-2 text-[10px] text-slate-600">P{item.phase}</span>}
             </NavLink>
           ))}
         </nav>

@@ -1,31 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link, useSearchParams } from "react-router";
+import { Link, useNavigate, useSearchParams } from "react-router";
 import { api, type AIAnalysis as Analysis, type Hypothesis, type Program } from "../api/client";
+import { CATEGORY_NAMES } from "../api/labels";
 import { useAsync } from "../api/useAsync";
 import { Card, ErrorBox, PageTitle } from "../components/ui";
 
 const input =
   "rounded-md border border-ink-600 bg-ink-800 px-3 py-2 text-sm text-slate-100 outline-none focus:border-accent";
 
-export const CATEGORY_NAMES: Record<string, string> = {
-  sqli: "SQL Injection",
-  xss: "Cross-Site Scripting",
-  idor: "IDOR",
-  broken_access_control: "Broken Access Control",
-  authentication: "Authentication",
-  authorization: "Authorization",
-  ssrf: "SSRF",
-  csrf: "CSRF",
-  open_redirect: "Open Redirect",
-  security_misconfiguration: "Security Misconfiguration",
-  information_disclosure: "Information Disclosure",
-  api_security: "API Security",
-  business_logic: "Business Logic",
-  file_upload: "File Upload",
-  session_management: "Session Management",
-  cors_misconfiguration: "CORS Misconfiguration",
-  server_side: "Server-side",
-};
+export { CATEGORY_NAMES };
 
 const PRIORITY_STYLE: Record<string, string> = {
   high: "bg-danger/15 text-danger",
@@ -213,14 +196,39 @@ function AnalysisView({ analysis }: { analysis: Analysis }) {
       )}
       <div className="grid gap-3 lg:grid-cols-2">
         {shown.map((h, i) => (
-          <HypothesisCard key={`${h.category}-${h.target_url}-${i}`} h={h} />
+          <HypothesisCard key={`${h.category}-${h.target_url}-${i}`} h={h} programId={analysis.program_id} />
         ))}
       </div>
     </>
   );
 }
 
-function HypothesisCard({ h }: { h: Hypothesis }) {
+function HypothesisCard({ h, programId }: { h: Hypothesis; programId: number }) {
+  const navigate = useNavigate();
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  async function track() {
+    setSaving(true);
+    setError(null);
+    try {
+      const f = await api.createFinding(programId, {
+        title: h.title,
+        category: h.category,
+        severity: h.priority === "high" ? "medium" : "low",
+        affected_url: h.target_url,
+        description: h.rationale,
+        steps_to_reproduce: h.safe_checks.join("\n"),
+        confidence: h.confidence,
+        source: "ai_hypothesis",
+      });
+      navigate(`/findings?id=${f.id}`);
+    } catch (err) {
+      setError((err as Error).message);
+      setSaving(false);
+    }
+  }
+
   return (
     <Card>
       <div className="flex flex-wrap items-center gap-2">
@@ -241,6 +249,17 @@ function HypothesisCard({ h }: { h: Hypothesis }) {
             <li key={i}>{c}</li>
           ))}
         </ul>
+      )}
+      <div className="mt-3 flex items-center gap-3">
+        <button onClick={track} disabled={saving} className="text-accent text-xs hover:underline disabled:opacity-50">
+          {saving ? "Creating…" : "Track as potential finding →"}
+        </button>
+        <span className="text-[11px] text-slate-500">You verify it; nothing is tested automatically.</span>
+      </div>
+      {error && (
+        <div className="mt-2">
+          <ErrorBox message={error} />
+        </div>
       )}
     </Card>
   );

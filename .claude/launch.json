@@ -4,14 +4,26 @@
     {
       "name": "backend",
       "runtimeExecutable": "bash",
-      "runtimeArgs": ["scripts/run_backend.sh"],
+      "runtimeArgs": [
+        "scripts/run_backend.sh"
+      ],
       "port": 8000
     },
     {
       "name": "frontend",
       "runtimeExecutable": "bash",
-      "runtimeArgs": ["scripts/run_frontend.sh"],
+      "runtimeArgs": [
+        "scripts/run_frontend.sh"
+      ],
       "port": 5173
+    },
+    {
+      "name": "lab",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": [
+        "scripts/run_lab.sh"
+      ],
+      "port": 8081
     }
   ]
 }

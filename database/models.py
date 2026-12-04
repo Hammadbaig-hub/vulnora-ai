@@ -39,6 +39,8 @@ class Program(TimestampMixin, Base):
     allowed_methods: Mapped[str] = mapped_column(String(100), default="GET,HEAD,OPTIONS")
     # Headers some programs require on every request, e.g. {"X-Bug-Bounty": "my-username"}.
     extra_headers: Mapped[dict] = mapped_column(JSON, default=dict)
+    # Program handle on the platform, e.g. "acme" for hackerone.com/acme or bugcrowd.com/acme.
+    platform_handle: Mapped[str | None] = mapped_column(String(200))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
 
     scope_rules: Mapped[list["ScopeRule"]] = relationship(back_populates="program", cascade="all, delete-orphan")
@@ -138,6 +140,16 @@ class Finding(TimestampMixin, Base):
     description: Mapped[str | None] = mapped_column(Text)
     fp_reasoning: Mapped[str | None] = mapped_column(Text)
     duplicate_of_id: Mapped[int | None] = mapped_column(ForeignKey("findings.id", ondelete="SET NULL"))
+    affected_url: Mapped[str | None] = mapped_column(String(2000))
+    impact: Mapped[str | None] = mapped_column(Text)
+    steps_to_reproduce: Mapped[str | None] = mapped_column(Text)
+    remediation: Mapped[str | None] = mapped_column(Text)
+    cwe: Mapped[str | None] = mapped_column(String(20))
+    source: Mapped[str] = mapped_column(String(30), default="manual")         # FindingSource
+    check_id: Mapped[str | None] = mapped_column(String(60))                    # safe check that produced it
+    fingerprint: Mapped[str | None] = mapped_column(String(64), index=True)     # duplicate detection
+    details: Mapped[dict] = mapped_column(JSON, default=dict)                   # check data + review result
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     program: Mapped[Program] = relationship(back_populates="findings")
     evidence: Mapped[list["Evidence"]] = relationship(back_populates="finding", cascade="all, delete-orphan")
@@ -149,8 +161,9 @@ class Evidence(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     finding_id: Mapped[int] = mapped_column(ForeignKey("findings.id", ondelete="CASCADE"), index=True)
-    url: Mapped[str] = mapped_column(String(2000))
-    method: Mapped[str] = mapped_column(String(10))
+    kind: Mapped[str] = mapped_column(String(20), default="http")   # EvidenceKind
+    url: Mapped[str] = mapped_column(String(2000), default="")
+    method: Mapped[str] = mapped_column(String(10), default="")
     request_text: Mapped[str | None] = mapped_column(Text)     # redacted
     response_text: Mapped[str | None] = mapped_column(Text)    # redacted / truncated
     status_code: Mapped[int | None] = mapped_column(Integer)
@@ -158,6 +171,13 @@ class Evidence(Base):
     summary: Mapped[str | None] = mapped_column(Text)
     reproduction_steps: Mapped[str | None] = mapped_column(Text)
     scope_check: Mapped[str | None] = mapped_column(Text)
+    # Integrity + attachments. Files live under the evidence folder, named by hash.
+    sha256: Mapped[str | None] = mapped_column(String(64))
+    file_name: Mapped[str | None] = mapped_column(String(255))
+    content_type: Mapped[str | None] = mapped_column(String(100))
+    file_size: Mapped[int | None] = mapped_column(Integer)
+    storage_path: Mapped[str | None] = mapped_column(String(500))
+    redacted: Mapped[bool] = mapped_column(Boolean, default=True)   # False only for binary files (images)
     captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     finding: Mapped[Finding] = relationship(back_populates="evidence")
@@ -171,7 +191,9 @@ class Report(Base):
     title: Mapped[str] = mapped_column(String(300))
     platform: Mapped[str] = mapped_column(String(20))
     content_markdown: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20), default="draft")   # ReportStatus
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
     finding: Mapped[Finding] = relationship(back_populates="reports")
 

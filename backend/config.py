@@ -41,6 +41,11 @@ class Settings(BaseSettings):
     ai_model: str = "llama3.2:3b"
     ai_api_key: str = ""
 
+    # Where evidence attachments (screenshots, logs) are stored. Files are named by SHA-256.
+    evidence_dir: Path = DATA_DIR / "evidence"
+    # Largest evidence attachment accepted, in bytes.
+    max_evidence_bytes: int = 8 * 1024 * 1024
+
 
 @lru_cache
 def get_settings() -> Settings:

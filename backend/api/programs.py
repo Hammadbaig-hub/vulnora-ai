@@ -1,14 +1,16 @@
 """Bug bounty program endpoints (create, list, view, delete)."""
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from backend.config import get_settings
 from backend.deps import get_db
-from backend.schemas import ProgramCreate, ProgramOut, ProgramUpdate
+from backend.schemas import ProgramCreate, ProgramOut, ProgramSummaryOut, ProgramUpdate
 from database import audit
-from database.models import Program
+from database.enums import FindingStatus
+from database.models import Asset, Endpoint, Evidence, Finding, Program, Report, Scan, ScopeRule
+from evidence_collector.store import delete_unused_files
 
 router = APIRouter(prefix="/api/programs", tags=["programs"])
 
@@ -39,6 +41,7 @@ def create_program(payload: ProgramCreate, db: Session = Depends(get_db)) -> Pro
         program_url=str(payload.program_url) if payload.program_url else None,
         policy_notes=payload.policy_notes,
         max_requests_per_second=min(payload.max_requests_per_second, ceiling),
+        platform_handle=payload.platform_handle,
     )
     db.add(program)
     db.flush()
@@ -62,6 +65,18 @@ def get_program(program_id: int, db: Session = Depends(get_db)) -> Program:
 def update_program(program_id: int, payload: ProgramUpdate, db: Session = Depends(get_db)) -> Program:
     program = _get_or_404(db, program_id)
     changes = payload.model_dump(exclude_unset=True)
+    if changes.get("name"):
+        name = changes["name"].strip()
+        clash = db.scalar(select(Program).where(Program.name == name, Program.id != program_id))
+        if clash:
+            raise HTTPException(status_code=409, detail="A program with this name already exists")
+        program.name = name
+    if changes.get("platform"):
+        program.platform = str(changes["platform"])
+    if "program_url" in changes:
+        program.program_url = str(changes["program_url"]) if changes["program_url"] else None
+    if "platform_handle" in changes:
+        program.platform_handle = changes["platform_handle"] or None
     if "max_requests_per_second" in changes and changes["max_requests_per_second"] is not None:
         ceiling = get_settings().default_requests_per_second
         program.max_requests_per_second = min(changes["max_requests_per_second"], ceiling)
@@ -82,15 +97,44 @@ def update_program(program_id: int, payload: ProgramUpdate, db: Session = Depend
         # Header values may contain usernames/tokens: log only their names.
         details={
             k: (sorted(v) if k == "extra_headers" and v else v)
-            for k, v in changes.items()
-            if k != "policy_notes"
+            for k, v in payload.model_dump(mode="json", exclude_unset=True).items()
+            if k not in ("policy_notes",)
         },
     )
     return program
 
 
+@router.get("/{program_id}/summary", response_model=ProgramSummaryOut)
+def program_summary(program_id: int, db: Session = Depends(get_db)) -> ProgramSummaryOut:
+    _get_or_404(db, program_id)
+
+    def count(model, *where) -> int:
+        return db.scalar(select(func.count()).select_from(model).where(model.program_id == program_id, *where)) or 0
+
+    open_statuses = [FindingStatus.POTENTIAL, FindingStatus.CONFIRMED]
+    return ProgramSummaryOut(
+        program_id=program_id,
+        scope_rules=count(ScopeRule),
+        in_scope_rules=count(ScopeRule, ScopeRule.rule_type == "in_scope"),
+        assets=count(Asset),
+        in_scope_assets=count(Asset, Asset.in_scope.is_(True)),
+        live_assets=count(Asset, Asset.is_live.is_(True), Asset.in_scope.is_(True)),
+        endpoints=count(Endpoint, Endpoint.in_scope.is_(True)),
+        scans=count(Scan),
+        findings=count(Finding),
+        findings_open=count(Finding, Finding.status.in_(open_statuses)),
+        reports=db.scalar(select(func.count()).select_from(Report).join(Finding)
+                          .where(Finding.program_id == program_id)) or 0,
+        last_scan_at=db.scalar(select(func.max(Scan.created_at)).where(Scan.program_id == program_id)),
+    )
+
+
 @router.delete("/{program_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_program(program_id: int, db: Session = Depends(get_db)) -> None:
+def delete_program(program_id: int, request: Request, db: Session = Depends(get_db)) -> None:
     program = _get_or_404(db, program_id)
+    paths = set(db.scalars(select(Evidence.storage_path).join(Finding).where(
+        Finding.program_id == program_id, Evidence.storage_path.is_not(None))))
     audit.record(db, "program.deleted", actor="user", target=program.name, program_id=program.id)
     db.delete(program)
+    db.flush()
+    delete_unused_files(db, request.app.state.evidence_dir, paths)

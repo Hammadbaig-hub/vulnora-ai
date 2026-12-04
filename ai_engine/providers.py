@@ -18,6 +18,9 @@ from typing import TypeVar
 
 import httpx
 from pydantic import BaseModel, ValidationError
+from urllib.parse import urlsplit
+
+from evidence_collector.redaction import redact_text
 
 logger = logging.getLogger("bughunter.ai")
 
@@ -150,39 +153,63 @@ class OllamaProvider(Provider):
 
 
 class OpenAICompatibleProvider(Provider):
+    """OpenAI-style chat API: LM Studio, llama.cpp, vLLM, LocalAI, Google Gemini, hosted services.
+
+    Google Gemini: base URL https://generativelanguage.googleapis.com/v1beta/openai/
+    """
+
     name = "openai_compatible"
+    MAX_OUTPUT_TOKENS = 4096  # caps the cost of each answer on paid APIs
 
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.config.api_key}"} if self.config.api_key else {}
 
     def _base(self) -> str:
+        """Use the URL as given when it has a path (e.g. Gemini's /v1beta/openai); else add /v1."""
         base = self.config.base_url.rstrip("/")
-        return base if base.endswith("/v1") else base + "/v1"
+        path = urlsplit(base).path
+        return base if path not in ("", "/") else base + "/v1"
+
+    def _error(self, res: httpx.Response) -> ProviderError:
+        body = redact_text(res.text[:400])  # never echo keys back into logs/UI
+        lowered = body.lower()
+        if res.status_code in (401, 403) or "api_key_invalid" in lowered or "api key not valid" in lowered:
+            return ProviderError("the AI server rejected the API key. Check it in AI Settings.")
+        if res.status_code == 429:
+            return ProviderError("rate limit or quota reached at the AI provider. Wait a minute or check billing.")
+        if res.status_code == 404:
+            return ProviderError(f"model '{self.config.model}' not found. Use Test connection to see valid names.")
+        return ProviderError(f"AI server error {res.status_code}: {body[:300]}")
 
     def _chat(self, system: str, user: str, json_schema: dict) -> str:
         messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
         payload = {
             "model": self.config.model,
             "temperature": self.config.temperature,
+            "max_tokens": self.MAX_OUTPUT_TOKENS,
             "messages": messages,
             "response_format": {
                 "type": "json_schema",
                 "json_schema": {"name": "result", "schema": json_schema},
             },
         }
+        url = self._base() + "/chat/completions"
         try:
             with self._client() as client:
-                res = client.post(self._base() + "/chat/completions", json=payload, headers=self._headers())
-                if res.status_code == 400:  # server without json_schema support: fall back
+                res = client.post(url, json=payload, headers=self._headers())
+                if res.status_code == 400 and "api_key" not in res.text.lower():
+                    # Server without json_schema support: ask for plain JSON with the schema in the prompt.
                     payload["response_format"] = {"type": "json_object"}
                     messages[0]["content"] = system + "\n\nJSON schema to follow:\n" + json.dumps(json_schema)
-                    res = client.post(self._base() + "/chat/completions", json=payload, headers=self._headers())
+                    res = client.post(url, json=payload, headers=self._headers())
+        except httpx.ConnectError as exc:
+            raise ProviderError(f"cannot reach the AI server at {self.config.base_url}. Is it running?") from exc
+        except httpx.TimeoutException as exc:
+            raise ProviderError(f"the AI server did not answer within {int(self.config.timeout)} s") from exc
         except httpx.HTTPError as exc:
             raise ProviderError(f"cannot reach {self.config.base_url}: {exc.__class__.__name__}") from exc
-        if res.status_code in (401, 403):
-            raise ProviderError("the AI server rejected the API key")
         if res.status_code >= 400:
-            raise ProviderError(f"AI server error {res.status_code}: {res.text[:300]}")
+            raise self._error(res)
         try:
             return res.json()["choices"][0]["message"]["content"]
         except (ValueError, KeyError, IndexError, TypeError) as exc:
@@ -191,13 +218,18 @@ class OpenAICompatibleProvider(Provider):
     def list_models(self) -> list[str]:
         try:
             with self._client() as client:
-                res = client.get(self._base() + "/models", headers=self._headers(), timeout=10)
-            res.raise_for_status()
-            return sorted(m["id"] for m in res.json().get("data", []))
+                res = client.get(self._base() + "/models", headers=self._headers(), timeout=15)
         except httpx.ConnectError as exc:
             raise ProviderError(f"cannot reach the AI server at {self.config.base_url}. Is it running?") from exc
-        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+        except httpx.HTTPError as exc:
             raise ProviderError(f"cannot list models: {exc.__class__.__name__}") from exc
+        if res.status_code >= 400:
+            raise self._error(res)
+        try:
+            # Some servers (e.g. Gemini) prefix ids with "models/"; show the usable name.
+            return sorted({str(m["id"]).removeprefix("models/") for m in res.json().get("data", [])})
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ProviderError("unexpected model list format") from exc
 
 
 def make_provider(config: ProviderConfig, transport: httpx.BaseTransport | None = None) -> Provider | None:

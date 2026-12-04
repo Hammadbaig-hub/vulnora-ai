@@ -1,7 +1,7 @@
-"""Evidence collection (Phase 5) and redaction (used from Phase 4).
+"""Evidence collection and redaction.
 
-Stores request/response pairs, headers, timestamps and scope-check results for
-every potential finding, with credentials/tokens/PII redacted.
+Stores request/response pairs, notes and attachments for findings with
+credentials/tokens/PII redacted and a SHA-256 for integrity.
 """
 
 from evidence_collector.redaction import MASK, redact_headers, redact_text, redact_url

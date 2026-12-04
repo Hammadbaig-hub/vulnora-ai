@@ -44,6 +44,25 @@ class FindingStatus(StrEnum):
     CONFIRMED = "confirmed"
     FALSE_POSITIVE = "false_positive"
     DUPLICATE = "duplicate"
+    REPORTED = "reported"    # the researcher submitted it manually on the platform
+
+
+class FindingSource(StrEnum):
+    MANUAL = "manual"
+    SAFE_CHECK = "safe_check"
+    AI_HYPOTHESIS = "ai_hypothesis"
+
+
+class EvidenceKind(StrEnum):
+    HTTP = "http"      # request/response pair
+    NOTE = "note"      # free text observation
+    FILE = "file"      # screenshot / log / PoC file
+
+
+class ReportStatus(StrEnum):
+    DRAFT = "draft"
+    READY = "ready"            # reviewed by the researcher, ready to paste
+    SUBMITTED = "submitted"    # the researcher submitted it manually
 
 
 class AuditDecision(StrEnum):

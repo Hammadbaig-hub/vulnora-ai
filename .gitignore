@@ -10,6 +10,7 @@ __pycache__/
 # Local data and logs
 data/*.db
 data/*.db-journal
+data/evidence/
 logs/*.log
 reports_out/
 

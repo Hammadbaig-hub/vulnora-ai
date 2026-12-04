@@ -70,11 +70,16 @@ def start_recon(
 
 @router.get("/scans", response_model=list[ScanOut])
 def list_scans(
-    program_id: int | None = None, limit: int = Query(default=20, ge=1, le=200), db: Session = Depends(get_db)
+    program_id: int | None = None,
+    scan_type: str | None = Query(default=None, pattern="^(recon|safe_checks)$"),
+    limit: int = Query(default=20, ge=1, le=200),
+    db: Session = Depends(get_db),
 ) -> list[Scan]:
     query = select(Scan).order_by(Scan.id.desc()).limit(limit)
     if program_id is not None:
         query = query.where(Scan.program_id == program_id)
+    if scan_type is not None:
+        query = query.where(Scan.scan_type == scan_type)
     return list(db.scalars(query))
 
 
@@ -87,11 +92,17 @@ def get_scan(scan_id: int, db: Session = Depends(get_db)) -> Scan:
 
 
 @router.post("/scans/{scan_id}/stop", response_model=ScanOut)
-def stop_scan(scan_id: int, db: Session = Depends(get_db), engine: ReconEngine = Depends(get_recon_engine)) -> Scan:
+def stop_scan(scan_id: int, request: Request, db: Session = Depends(get_db),
+              engine: ReconEngine = Depends(get_recon_engine)) -> Scan:
     scan = get_scan(scan_id, db)
     if scan.status in (ScanStatus.PENDING, ScanStatus.RUNNING):
-        engine.request_stop(scan_id)
-        audit.record(db, "recon.stop_requested", actor="user", program_id=scan.program_id, details={"scan_id": scan_id})
+        if scan.scan_type == "safe_checks":
+            request.app.state.check_engine.request_stop(scan_id)
+        else:
+            engine.request_stop(scan_id)
+        prefix = "checks" if scan.scan_type == "safe_checks" else "recon"
+        audit.record(db, f"{prefix}.stop_requested", actor="user", program_id=scan.program_id,
+                     details={"scan_id": scan_id})
     return scan
 
 

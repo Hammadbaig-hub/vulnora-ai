@@ -7,24 +7,26 @@ API docs are then at http://127.0.0.1:8000/docs
 
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from backend import __version__
-from backend.api import ai, programs, recon, scope, system
+from backend.api import ai, checks, findings, programs, recon, reports, scope, system
 from backend.config import get_settings
 from backend.logging_config import setup_logging
 from database import audit
 from database.session import Database
 from reconnaissance.engine import ReconEngine, mark_interrupted_scans
 from scope_manager.enforcer import ScopeEnforcer
+from vulnerability_analyzer.engine import SafeCheckEngine
 
 logger = logging.getLogger("bughunter.app")
 
 
-def create_app(database: Database | None = None, http_transport=None) -> FastAPI:
-    """Build the app. Tests pass a temporary `database` and a fake `http_transport`."""
+def create_app(database: Database | None = None, http_transport=None, evidence_dir: Path | None = None) -> FastAPI:
+    """Build the app. Tests pass a temporary `database`, a fake `http_transport` and an `evidence_dir`."""
     settings = get_settings()
     setup_logging(settings.log_level, to_file=database is None)
 
@@ -36,6 +38,9 @@ def create_app(database: Database | None = None, http_transport=None) -> FastAPI
         app.state.http_transport = http_transport
         app.state.enforcer = ScopeEnforcer(db, settings.default_requests_per_second)
         app.state.recon_engine = ReconEngine(db, app.state.enforcer, transport=http_transport)
+        app.state.check_engine = SafeCheckEngine(db, app.state.enforcer, transport=http_transport)
+        app.state.evidence_dir = Path(evidence_dir or settings.evidence_dir)
+        app.state.evidence_dir.mkdir(parents=True, exist_ok=True)
         interrupted = mark_interrupted_scans(db)
         if interrupted:
             logger.warning("marked %s interrupted scan(s) as failed", interrupted)
@@ -58,6 +63,9 @@ def create_app(database: Database | None = None, http_transport=None) -> FastAPI
     app.include_router(scope.router)
     app.include_router(recon.router)
     app.include_router(ai.router)
+    app.include_router(findings.router)
+    app.include_router(checks.router)
+    app.include_router(reports.router)
     return app
 
 

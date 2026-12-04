@@ -66,7 +66,8 @@ This script:
 ```bash
 bash scripts/test.sh
 ```
-Runs the backend tests with **pytest** and type-checks + builds the frontend.
+Runs the backend tests with **pytest**, the frontend tests with **Vitest**, and
+type-checks + builds the frontend.
 You should see `passed` for every test and `All checks passed` at the end.
 **Do not continue if anything fails** – copy the error and ask for help.
 
@@ -107,7 +108,9 @@ cannot reach them. Press `Ctrl+C` in a terminal to stop that server.
 |---|---|
 | `BUGHUNTER_DATABASE_URL` | Database. Default SQLite file. PostgreSQL: `postgresql+psycopg://user:pass@localhost:5432/bughunter` |
 | `BUGHUNTER_DEFAULT_REQUESTS_PER_SECOND` | Global speed limit per target. Programs can be slower, never faster. |
-| `BUGHUNTER_AI_PROVIDER` | `none` for now; Ollama setup comes in Phase 4. |
+| `BUGHUNTER_AI_PROVIDER` | Default AI engine (`none`, `ollama`, `openai_compatible`). Usually changed in the app under **AI Settings** ([guide](PHASE4_AI.md)). |
+| `BUGHUNTER_EVIDENCE_DIR` | Folder for evidence attachments. Default `data/evidence/` (git-ignored). |
+| `BUGHUNTER_MAX_EVIDENCE_BYTES` | Largest evidence attachment accepted. Default 8 MB. |
 | `BUGHUNTER_CORS_ORIGINS` | Which browser addresses may call the API. |
 
 After editing `.env`, restart the backend.
@@ -123,3 +126,4 @@ After editing `.env`, restart the backend.
 | Dashboard says "Backend offline" | Start `scripts/run_backend.sh` in another terminal |
 | `Address already in use` | Another copy is running. Stop it, or find it with `ss -ltnp \| grep 8000` |
 | Want a fresh database | Stop the backend, `rm data/bughunter.db`, then `.venv/bin/python -m database.init_db` |
+| Upgrading from an older version | Just start the backend: new columns are added automatically and existing data is kept (see README → *Upgrading*) |
