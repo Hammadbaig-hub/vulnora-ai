@@ -57,7 +57,7 @@ def test_dashboard(client):
 
     d = client.get("/api/dashboard", params={"days": 7}).json()
     assert d["findings_by_severity"] == {"high": 1, "low": 1}              # false positives excluded
-    assert d["findings_by_status"] == {"potential": 2, "false_positive": 1}
+    assert d["findings_by_status"] == {"new": 2, "false_positive": 1}
     assert d["findings_by_category"] == {"xss": 2}
     assert len(d["activity"]) == 7 and d["activity"][-1]["blocked"] >= 1
     assert d["programs"][0]["name"] == "Acme" and d["programs"][0]["open_findings"] == 2

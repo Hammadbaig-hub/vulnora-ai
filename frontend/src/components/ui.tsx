@@ -66,20 +66,25 @@ export function SeverityBadge({ severity }: { severity: string }) {
 }
 
 const STATUS_STYLE: Record<string, string> = {
+  new: "bg-sky-500/15 text-sky-300",
+  needs_review: "bg-violet-500/15 text-violet-300",
   potential: "bg-warn/15 text-warn",
   confirmed: "bg-danger/15 text-danger",
-  reported: "bg-accent/15 text-accent",
+  submitted: "bg-accent/15 text-accent",
+  resolved: "bg-ink-600 text-accent",
   false_positive: "bg-ink-600 text-slate-400 line-through",
   duplicate: "bg-ink-600 text-slate-400",
   draft: "bg-ink-600 text-slate-300",
-  ready: "bg-warn/15 text-warn",
-  submitted: "bg-accent/15 text-accent",
+  approved: "bg-warn/15 text-warn",
+  unverified: "bg-ink-600 text-slate-300",
+  verified: "bg-accent/15 text-accent",
+  unreachable: "bg-ink-600 text-slate-500",
 };
 
 export function StatusBadge({ status }: { status: string }) {
   return (
     <span className={`rounded px-2 py-0.5 font-mono text-[11px] ${STATUS_STYLE[status] ?? "bg-ink-600 text-slate-300"}`}>
-      {status.replace("_", " ")}
+      {status.split("_").join(" ")}
     </span>
   );
 }
@@ -113,5 +118,59 @@ export function Button({
     >
       {children}
     </button>
+  );
+}
+
+export function Loading({ label = "Loading…" }: { label?: string }) {
+  return <p className="animate-pulse text-sm text-slate-500">{label}</p>;
+}
+
+export function ScopeBadge({ status, reason }: { status: string; reason?: string | null }) {
+  const style =
+    status === "in_scope" ? "bg-accent/15 text-accent" : status === "out_of_scope" ? "bg-danger/15 text-danger" : "bg-ink-600 text-slate-400";
+  const label = status === "in_scope" ? "in scope" : status === "out_of_scope" ? "OUT OF SCOPE" : "scope unknown";
+  return (
+    <span title={reason ?? ""} className={`rounded px-2 py-0.5 font-mono text-[11px] ${style}`}>
+      {label}
+    </span>
+  );
+}
+
+const CLASSIFICATION_STYLE: Record<string, string> = {
+  verified_local_lab: "border-danger/60 bg-danger/15 text-danger",
+  needs_review: "border-warn/60 bg-warn/10 text-warn",
+  potential: "border-sky-500/50 bg-sky-500/10 text-sky-300",
+  hypothesis: "border-slate-500/50 bg-slate-500/10 text-slate-300",
+  informational: "border-slate-600 text-slate-400",
+  false_positive: "border-slate-700 text-slate-500 line-through",
+};
+const CLASSIFICATION_TEXT: Record<string, string> = {
+  verified_local_lab: "Verified (lab)",
+  needs_review: "Needs review",
+  potential: "Potential",
+  hypothesis: "Hypothesis",
+  informational: "Informational",
+  false_positive: "False positive",
+};
+
+export function ClassificationBadge({ value }: { value: string | null | undefined }) {
+  if (!value) return null;
+  return (
+    <span
+      className={`inline-block rounded border px-1.5 py-0.5 text-[11px] font-medium whitespace-nowrap ${
+        CLASSIFICATION_STYLE[value] ?? "border-slate-600 text-slate-400"
+      }`}
+    >
+      {CLASSIFICATION_TEXT[value] ?? value}
+    </span>
+  );
+}
+
+export function ProgressBar({ value }: { value: number }) {
+  const pct = Math.max(0, Math.min(100, value));
+  return (
+    <div className="bg-ink-700 h-2 w-full overflow-hidden rounded" role="progressbar" aria-valuenow={pct}>
+      <div className="bg-accent h-full transition-all" style={{ width: `${pct}%` }} />
+    </div>
   );
 }

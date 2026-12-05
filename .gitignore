@@ -21,3 +21,7 @@ frontend/dist/
 # Editors
 .vscode/
 .idea/
+
+# Release archives
+/vulnora-ai*.zip
+backups/

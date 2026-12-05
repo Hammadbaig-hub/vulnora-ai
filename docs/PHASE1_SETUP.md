@@ -13,7 +13,7 @@ sudo apt update
 Refreshes Kali's list of available packages.
 
 ```bash
-sudo apt install -y python3 python3-venv python3-pip nodejs npm git
+sudo apt install -y python3 python3-venv python3-pip nodejs npm git fonts-dejavu-core
 ```
 Installs:
 - **python3** – runs the backend
@@ -21,6 +21,7 @@ Installs:
 - **python3-pip** – Python's package installer
 - **nodejs / npm** – runs and builds the React dashboard
 - **git** – version control
+- **fonts-dejavu-core** – Unicode font used for PDF reports
 
 Check the versions:
 
@@ -109,6 +110,8 @@ cannot reach them. Press `Ctrl+C` in a terminal to stop that server.
 | `BUGHUNTER_DATABASE_URL` | Database. Default SQLite file. PostgreSQL: `postgresql+psycopg://user:pass@localhost:5432/bughunter` |
 | `BUGHUNTER_DEFAULT_REQUESTS_PER_SECOND` | Global speed limit per target. Programs can be slower, never faster. |
 | `BUGHUNTER_AI_PROVIDER` | Default AI engine (`none`, `ollama`, `openai_compatible`). Usually changed in the app under **AI Settings** ([guide](PHASE4_AI.md)). |
+| `BUGHUNTER_NETWORK_FEATURES_DEFAULT` | `false`: recon / safe checks are off until enabled in the app. |
+| `BUGHUNTER_LOG_FORMAT` | `text` or `json` (structured logs). |
 | `BUGHUNTER_EVIDENCE_DIR` | Folder for evidence attachments. Default `data/evidence/` (git-ignored). |
 | `BUGHUNTER_MAX_EVIDENCE_BYTES` | Largest evidence attachment accepted. Default 8 MB. |
 | `BUGHUNTER_CORS_ORIGINS` | Which browser addresses may call the API. |

@@ -15,7 +15,7 @@ from backend.config import get_settings
 from backend.deps import get_db, get_enforcer
 from backend.schemas import AuditLogOut, DashboardOut, HealthOut, StatsOut
 from database.enums import AuditDecision, FindingStatus, ScanStatus
-from database.models import Asset, AuditLog, Endpoint, Finding, Program, Report, Scan
+from database.models import AnalysisRun, Asset, AuditLog, Endpoint, Finding, Program, Report, Scan
 from scope_manager.enforcer import ScopeEnforcer
 
 router = APIRouter(prefix="/api", tags=["system"])
@@ -47,6 +47,12 @@ def _stats(db: Session) -> StatsOut:
 
     return StatsOut(
         programs=count(Program),
+        active_programs=count(Program, Program.is_active.is_(True), Program.archived.is_(False)),
+        archived_programs=count(Program, Program.archived.is_(True)),
+        imported_assets=count(Asset, Asset.source.contains("import:")),
+        findings_new=count(Finding, Finding.status == FindingStatus.NEW),
+        findings_needs_review=count(Finding, Finding.status == FindingStatus.NEEDS_REVIEW),
+        findings_submitted=count(Finding, Finding.status == FindingStatus.SUBMITTED),
         total_assets=count(Asset),
         in_scope_assets=count(Asset, Asset.in_scope.is_(True)),
         out_of_scope_assets=count(Asset, Asset.in_scope.is_(False)),
@@ -62,6 +68,16 @@ def _stats(db: Session) -> StatsOut:
         findings_false_positive=count(Finding, Finding.status == FindingStatus.FALSE_POSITIVE),
         scans_total=count(Scan),
         reports_total=count(Report),
+        unknown_assets=count(Asset, Asset.scope_status.in_(["unknown", "invalid"])),
+        excluded_assets=count(Asset, Asset.scope_status == "out_of_scope"),
+        classified_endpoints=count(Endpoint, Endpoint.function.is_not(None)),
+        total_urls=count(Endpoint) + count(Asset, Asset.url.is_not(None)),
+        analysis_runs=count(AnalysisRun),
+        findings_hypothesis=count(Finding, Finding.classification == "hypothesis"),
+        findings_review_required=count(Finding, Finding.classification == "needs_review",
+                                       Finding.status != FindingStatus.FALSE_POSITIVE),
+        findings_verified_lab=count(Finding, Finding.classification == "verified_local_lab"),
+        findings_informational=count(Finding, Finding.classification == "informational"),
     )
 
 
@@ -102,13 +118,13 @@ def dashboard(
             buckets[day]["actions"] += 1
 
     programs = []
-    open_statuses = [FindingStatus.POTENTIAL, FindingStatus.CONFIRMED]
+    open_statuses = [FindingStatus.NEW, FindingStatus.NEEDS_REVIEW, FindingStatus.POTENTIAL, FindingStatus.CONFIRMED]
     finding_counts = dict(db.execute(select(Finding.program_id, func.count()).group_by(Finding.program_id)).all())
     open_counts = dict(db.execute(select(Finding.program_id, func.count())
                                   .where(Finding.status.in_(open_statuses)).group_by(Finding.program_id)).all())
     asset_counts = dict(db.execute(select(Asset.program_id, func.count())
                                    .where(Asset.in_scope.is_(True)).group_by(Asset.program_id)).all())
-    for p in db.scalars(select(Program).order_by(Program.name)):
+    for p in db.scalars(select(Program).where(Program.archived.is_(False)).order_by(Program.name)):
         programs.append({"id": p.id, "name": p.name, "platform": p.platform, "is_active": p.is_active,
                          "in_scope_assets": asset_counts.get(p.id, 0), "findings": finding_counts.get(p.id, 0),
                          "open_findings": open_counts.get(p.id, 0)})
@@ -127,7 +143,24 @@ def dashboard(
         activity=list(buckets.values()),
         programs=programs,
         recent_findings=[to_out(f, counts.get(f.id, 0)) for f in recent],
+        recent_scope_decisions=list(db.scalars(
+            select(AuditLog).where(AuditLog.action.in_(["scope.check", "scope.test"]))
+            .order_by(AuditLog.id.desc()).limit(10))),
+        network_features=enforcer.network_enabled(db),
+        findings_by_classification=_group(db, Finding.classification),
+        latest_analysis=_latest_analysis(db),
     )
+
+
+def _latest_analysis(db: Session) -> dict | None:
+    run = db.scalar(select(AnalysisRun).order_by(AnalysisRun.id.desc()).limit(1))
+    if run is None:
+        return None
+    modules = run.modules or {}
+    return {"id": run.id, "program_id": run.program_id, "status": run.status, "stage": run.stage,
+            "progress": run.progress, "summary": run.summary,
+            "modules_total": len(modules),
+            "modules_completed": sum(1 for m in modules.values() if m.get("status") in ("completed", "not_applicable"))}
 
 
 def _audit_query(program_id, decision, important, action, actor, search):

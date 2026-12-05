@@ -13,6 +13,12 @@ export interface Health {
 
 export interface Stats {
   programs: number;
+  active_programs: number;
+  archived_programs: number;
+  imported_assets: number;
+  findings_new: number;
+  findings_needs_review: number;
+  findings_submitted: number;
   total_assets: number;
   in_scope_assets: number;
   out_of_scope_assets: number;
@@ -25,6 +31,15 @@ export interface Stats {
   findings_false_positive: number;
   scans_total: number;
   reports_total: number;
+  unknown_assets?: number;
+  excluded_assets?: number;
+  classified_endpoints?: number;
+  total_urls?: number;
+  analysis_runs?: number;
+  findings_hypothesis?: number;
+  findings_review_required?: number;
+  findings_verified_lab?: number;
+  findings_informational?: number;
 }
 
 export interface Program {
@@ -37,12 +52,15 @@ export interface Program {
   allowed_methods: string[];
   extra_headers: Record<string, string>;
   platform_handle: string | null;
+  description: string | null;
+  archived: boolean;
   is_active: boolean;
   created_at: string;
 }
 
 export interface ProgramUpdate {
   name?: string;
+  description?: string | null;
   platform?: Platform;
   program_url?: string | null;
   platform_handle?: string | null;
@@ -55,7 +73,7 @@ export interface ProgramUpdate {
 
 export type RuleType = "in_scope" | "out_of_scope";
 export type TargetType = "domain" | "wildcard" | "url" | "path" | "ip" | "cidr";
-export type ImportFormat = "auto" | "text" | "hackerone_csv" | "hackerone_json" | "json";
+export type ImportFormat = "auto" | "text" | "hackerone_csv" | "hackerone_json" | "json" | "csv";
 
 export interface ScopeRule {
   id: number;
@@ -67,12 +85,36 @@ export interface ScopeRule {
   created_at: string;
 }
 
+export interface ScopeRulePreview {
+  rule_type: RuleType;
+  target_type: TargetType;
+  value: string;
+  notes: string | null;
+  exists: boolean;
+}
+
 export interface ScopeImportResult {
   format: string;
+  dry_run: boolean;
+  import_id: number | null;
+  preview: ScopeRulePreview[];
   added: ScopeRule[];
   skipped_existing: number;
   warnings: string[];
   assets_reclassified: number;
+}
+
+export interface ScopeImportRecord {
+  id: number;
+  program_id: number;
+  format: string;
+  source_name: string | null;
+  added: number;
+  skipped: number;
+  warnings: string[];
+  replaced: boolean;
+  created_at: string;
+  raw_content?: string;
 }
 
 export interface ScopeDecision {
@@ -85,6 +127,7 @@ export interface ScopeDecision {
 
 export interface ScopeStatus {
   emergency_stop: boolean;
+  network_features: boolean;
   global_max_requests_per_second: number;
   forbidden_methods: string[];
 }
@@ -96,6 +139,7 @@ export interface ProgramCreate {
   policy_notes?: string;
   max_requests_per_second?: number;
   platform_handle?: string;
+  description?: string;
 }
 
 export interface ProgramSummary {
@@ -183,6 +227,20 @@ export interface Asset {
   technologies: string[];
   last_checked_at: string | null;
   discovered_at: string;
+  verification_status: "unverified" | "verified" | "unreachable";
+  updated_at: string | null;
+  history: { at: string; source: string; changes: Record<string, [unknown, unknown]> }[];
+}
+
+export interface AssetImportResult {
+  format: string;
+  assets_created: number;
+  assets_updated: number;
+  assets_unchanged: number;
+  endpoints_created: number;
+  in_scope: number;
+  out_of_scope: number;
+  errors: string[];
 }
 
 export interface EndpointItem {
@@ -239,6 +297,16 @@ export interface Hypothesis {
   safe_checks: string[];
   priority: "low" | "medium" | "high";
   confidence: number;
+  suggested_severity: string | null;
+  fp_warnings: string[];
+  evidence_refs: string[];
+}
+
+export interface HypothesisReview {
+  decision: "accept" | "reject";
+  at: string;
+  note: string;
+  finding_id: number | null;
 }
 
 export interface AIAnalysis {
@@ -248,7 +316,7 @@ export interface AIAnalysis {
   status: "pending" | "running" | "completed" | "failed";
   engine: string | null;
   summary: string | null;
-  result: { summary?: string; hypotheses?: Hypothesis[] };
+  result: { summary?: string; hypotheses?: Hypothesis[]; reviews?: Record<string, HypothesisReview> };
   notes: string[];
   input_stats: Record<string, number>;
   error: string | null;
@@ -258,8 +326,23 @@ export interface AIAnalysis {
 }
 
 export type Severity = "info" | "low" | "medium" | "high" | "critical";
-export type FindingStatus = "potential" | "confirmed" | "false_positive" | "duplicate" | "reported";
-export type FindingSource = "manual" | "safe_check" | "ai_hypothesis";
+export type FindingStatus =
+  | "new"
+  | "needs_review"
+  | "potential"
+  | "confirmed"
+  | "false_positive"
+  | "duplicate"
+  | "submitted"
+  | "resolved";
+export type FindingSource = "manual" | "safe_check" | "ai_hypothesis" | "import" | "analysis";
+export type FindingClassification =
+  | "informational"
+  | "hypothesis"
+  | "potential"
+  | "needs_review"
+  | "verified_local_lab"
+  | "false_positive";
 
 export interface Finding {
   id: number;
@@ -275,6 +358,7 @@ export interface Finding {
   impact: string | null;
   steps_to_reproduce: string | null;
   remediation: string | null;
+  references: string | null;
   fp_reasoning: string | null;
   cwe: string | null;
   source: FindingSource;
@@ -284,8 +368,15 @@ export interface Finding {
     review?: Review & { notes?: string[] };
     recheck?: { reproduced: boolean; at: string; requests: number };
     check?: { id: string; key: string; target: string };
+    hypothesis?: { analysis_id: number; index: number; fp_warnings: string[]; evidence_refs: string[] };
   };
   evidence_count: number;
+  scope_status: "in_scope" | "out_of_scope" | "unknown";
+  scope_reason: string | null;
+  classification?: FindingClassification | null;
+  fp_warnings?: string[];
+  evidence_refs?: string[];
+  analysis_run_id?: number | null;
   reviewed_at: string | null;
   created_at: string;
   updated_at: string;
@@ -331,6 +422,7 @@ export interface FindingCreate {
   impact?: string;
   steps_to_reproduce?: string;
   remediation?: string;
+  references?: string | null;
   confidence?: number;
   source?: "manual" | "ai_hypothesis";
 }
@@ -384,7 +476,7 @@ export interface CheckInfo {
 }
 
 export type ReportPlatform = "hackerone" | "bugcrowd" | "generic";
-export type ReportStatus = "draft" | "ready" | "submitted";
+export type ReportStatus = "draft" | "approved" | "submitted";
 
 export interface Report {
   id: number;
@@ -418,6 +510,108 @@ export interface Dashboard {
     open_findings: number;
   }[];
   recent_findings: Finding[];
+  recent_scope_decisions: AuditEntry[];
+  network_features: boolean;
+  findings_by_classification?: Record<string, number>;
+  latest_analysis?: {
+    id: number;
+    program_id: number;
+    status: string;
+    stage: string;
+    progress: number;
+    summary: string | null;
+    modules_total: number;
+    modules_completed: number;
+  } | null;
+}
+
+// ------------------------------------------------------------------ analysis (v7)
+export interface AnalysisOptions {
+  include_hypotheses: boolean;
+  max_hypotheses: number;
+  lab_verification: boolean;
+  ai_review: boolean;
+  max_requests: number;
+}
+
+export interface AnalysisStart {
+  program_id?: number;
+  program?: { name: string; platform: Platform; program_url?: string | null };
+  in_scope: string;
+  out_of_scope: string;
+  policy?: string | null;
+  replace_scope?: boolean;
+  options?: Partial<AnalysisOptions>;
+  supplied_evidence?: { url: string; method?: string; request?: string; response?: string }[];
+}
+
+export interface ScopeEntry {
+  line: number;
+  list: "in_scope" | "out_of_scope";
+  raw: string;
+  status: "valid" | "invalid" | "duplicate" | "exists";
+  target_type: string | null;
+  value: string | null;
+  reason: string;
+}
+
+export interface AnalysisSignal {
+  module: string;
+  category: string;
+  title: string;
+  url: string;
+  strength: string;
+  confidence: number;
+  severity: string;
+  classification: FindingClassification;
+  priority: number;
+}
+
+export interface AnalysisRun {
+  id: number;
+  program_id: number;
+  status: "pending" | "running" | "completed" | "failed" | "stopped" | "interrupted";
+  stage: string;
+  progress: number;
+  options: Partial<AnalysisOptions>;
+  modules: Record<string, { name: string; status: string; signals: number; error?: string }>;
+  stats: {
+    context?: { endpoints: number; parameters: number; exchanges: number; assets: number;
+      sensitive_endpoints: number; rejected: Record<string, number>; functions?: Record<string, number> };
+    lab_mode?: boolean;
+    policy?: Restrictions;
+    correlation?: Record<string, number>;
+    findings?: Record<string, number>;
+    results?: { by_classification: Record<string, number>; by_category: Record<string, number>;
+      by_severity: Record<string, number>; top: AnalysisSignal[];
+      secure_observations: { title: string; url: string; category: string }[] };
+  };
+  log: { at: string; stage: string; message: string }[];
+  summary: string | null;
+  error: string | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  scope_import: { entries: ScopeEntry[]; added: number; existing: number; rejected: number;
+    assets_created: number } | null;
+}
+
+export interface Restrictions {
+  automated_testing_allowed: boolean;
+  max_requests_per_second: number | null;
+  required_headers: Record<string, string>;
+  excluded_categories: string[];
+  excluded_reasons: Record<string, string>;
+  forbidden_activities: string[];
+  notes: string[];
+  policy_text?: string;
+  allowed_methods?: string;
+}
+
+export interface ScopeRegistry {
+  counts: Record<string, number>;
+  excluded_assets: { id: number; host: string; url: string | null; scope_status: string; reason: string | null }[];
+  out_of_scope_rules: { id: number; target_type: string; value: string; notes: string | null }[];
 }
 
 export interface AuditFilters {
@@ -481,7 +675,10 @@ export const api = {
   dashboard: (days = 14) => request<Dashboard>(`/api/dashboard?days=${days}`),
   audit: (limit = 50, opts: AuditFilters = {}) => request<AuditEntry[]>(`/api/audit?${auditQuery(limit, opts)}`),
   auditExportUrl: (opts: AuditFilters = {}) => `/api/audit/export?${auditQuery(10000, opts)}`,
-  listPrograms: () => request<Program[]>("/api/programs"),
+  listPrograms: (includeArchived = false) =>
+    request<Program[]>(`/api/programs${includeArchived ? "?include_archived=true" : ""}`),
+  archiveProgram: (id: number) => request<Program>(`/api/programs/${id}/archive`, { method: "POST" }),
+  unarchiveProgram: (id: number) => request<Program>(`/api/programs/${id}/unarchive`, { method: "POST" }),
   createProgram: (data: ProgramCreate) =>
     request<Program>("/api/programs", { method: "POST", body: JSON.stringify(data) }),
   deleteProgram: (id: number) => request<void>(`/api/programs/${id}`, { method: "DELETE" }),
@@ -491,6 +688,8 @@ export const api = {
 
   // Scope Manager
   scopeStatus: () => request<ScopeStatus>("/api/scope/status"),
+  setNetworkFeatures: (enabled: boolean, reason = "") =>
+    request<ScopeStatus>("/api/scope/network", { method: "POST", body: JSON.stringify({ enabled, reason }) }),
   setEmergencyStop: (active: boolean, reason = "") =>
     request<ScopeStatus>("/api/scope/emergency-stop", { method: "POST", body: JSON.stringify({ active, reason }) }),
   listRules: (programId: number) => request<ScopeRule[]>(`/api/programs/${programId}/scope`),
@@ -498,11 +697,20 @@ export const api = {
     request<ScopeRule>(`/api/programs/${programId}/scope/rules`, { method: "POST", body: JSON.stringify(rule) }),
   deleteRule: (programId: number, ruleId: number) =>
     request<void>(`/api/programs/${programId}/scope/rules/${ruleId}`, { method: "DELETE" }),
-  importScope: (programId: number, content: string, format: ImportFormat, replace: boolean) =>
+  importScope: (
+    programId: number,
+    content: string,
+    format: ImportFormat,
+    replace: boolean,
+    opts: { dryRun?: boolean; sourceName?: string } = {},
+  ) =>
     request<ScopeImportResult>(`/api/programs/${programId}/scope/import`, {
       method: "POST",
-      body: JSON.stringify({ content, format, replace }),
+      body: JSON.stringify({ content, format, replace, dry_run: !!opts.dryRun, source_name: opts.sourceName || null }),
     }),
+  listScopeImports: (programId: number) => request<ScopeImportRecord[]>(`/api/programs/${programId}/scope/imports`),
+  getScopeImport: (programId: number, importId: number) =>
+    request<ScopeImportRecord>(`/api/programs/${programId}/scope/imports/${importId}`),
   // Recon
   startRecon: (programId: number, options: ReconOptions) =>
     request<Scan>(`/api/programs/${programId}/recon`, { method: "POST", body: JSON.stringify(options) }),
@@ -512,6 +720,14 @@ export const api = {
     ),
   stopScan: (scanId: number) => request<Scan>(`/api/scans/${scanId}/stop`, { method: "POST" }),
   listAssets: (programId: number) => request<Asset[]>(`/api/programs/${programId}/assets`),
+  importAssets: (programId: number, content: string, format: string, sourceLabel: string) =>
+    request<AssetImportResult>(`/api/programs/${programId}/assets/import`, {
+      method: "POST",
+      body: JSON.stringify({ content, format, source_label: sourceLabel }),
+    }),
+  excludeAsset: (programId: number, assetId: number) =>
+    request<Asset>(`/api/programs/${programId}/assets/${assetId}/exclude`, { method: "POST" }),
+  assetsExportUrl: (programId: number) => `/api/programs/${programId}/assets/export`,
   listEndpoints: (programId: number, params: { category?: string; search?: string; limit?: number }) => {
     const q = new URLSearchParams({ limit: String(params.limit ?? 200) });
     if (params.category) q.set("category", params.category);
@@ -533,6 +749,11 @@ export const api = {
   startAnalysis: (programId: number) =>
     request<AIAnalysis>(`/api/programs/${programId}/ai/analyze`, { method: "POST" }),
   listAnalyses: (programId: number) => request<AIAnalysis[]>(`/api/programs/${programId}/ai/analyses`),
+  reviewHypothesis: (analysisId: number, index: number, decision: "accept" | "reject", note = "") =>
+    request<{ analysis_id: number; index: number; decision: string; finding_id: number | null }>(
+      `/api/ai/analyses/${analysisId}/hypotheses/${index}/review`,
+      { method: "POST", body: JSON.stringify({ decision, note }) },
+    ),
 
   // Controlled testing (safe checks)
   listChecks: () => request<CheckInfo[]>("/api/checks"),
@@ -548,6 +769,7 @@ export const api = {
       status?: string;
       severity?: string;
       category?: string;
+      classification?: string;
       search?: string;
       limit?: number;
       offset?: number;
@@ -562,6 +784,11 @@ export const api = {
   getFinding: (id: number) => request<FindingDetail>(`/api/findings/${id}`),
   createFinding: (programId: number, data: FindingCreate) =>
     request<FindingDetail>(`/api/programs/${programId}/findings`, { method: "POST", body: JSON.stringify(data) }),
+  importFindings: (programId: number, format: "json" | "csv", content: string) =>
+    request<{ created: number[]; errors: string[] }>(`/api/programs/${programId}/findings/import`, {
+      method: "POST",
+      body: JSON.stringify({ format, content }),
+    }),
   updateFinding: (id: number, data: FindingUpdate) =>
     request<FindingDetail>(`/api/findings/${id}`, { method: "PATCH", body: JSON.stringify(data) }),
   deleteFinding: (id: number) => request<void>(`/api/findings/${id}`, { method: "DELETE" }),
@@ -590,11 +817,30 @@ export const api = {
   updateReport: (id: number, data: { title?: string; content_markdown?: string; status?: ReportStatus }) =>
     request<Report>(`/api/reports/${id}`, { method: "PATCH", body: JSON.stringify(data) }),
   deleteReport: (id: number) => request<void>(`/api/reports/${id}`, { method: "DELETE" }),
-  reportExportUrl: (id: number, format: "markdown" | "html") => `/api/reports/${id}/export?format=${format}`,
+  reportExportUrl: (id: number, format: "markdown" | "html" | "pdf") => `/api/reports/${id}/export?format=${format}`,
+  reportPreviewUrl: (id: number) => `/api/reports/${id}/preview`,
 
   checkTarget: (programId: number, target: string, method: string) =>
     request<ScopeDecision>(`/api/programs/${programId}/scope/check`, {
       method: "POST",
       body: JSON.stringify({ target, method }),
     }),
+
+  // Analysis (v7)
+  startFullAnalysis: (body: AnalysisStart) =>
+    request<AnalysisRun>("/api/analysis/start", { method: "POST", body: JSON.stringify(body) }),
+  previewScope: (in_scope: string, out_of_scope: string) =>
+    request<{ entries: ScopeEntry[]; valid: number; invalid: number; duplicate: number }>(
+      "/api/analysis/scope-preview",
+      { method: "POST", body: JSON.stringify({ in_scope, out_of_scope }) },
+    ),
+  listAnalysisRuns: (programId?: number) =>
+    request<AnalysisRun[]>(`/api/analysis/runs${programId ? `?program_id=${programId}` : ""}`),
+  getAnalysisRun: (id: number) => request<AnalysisRun>(`/api/analysis/runs/${id}`),
+  stopAnalysis: (id: number) => request<AnalysisRun>(`/api/analysis/runs/${id}/stop`, { method: "POST" }),
+  resumeAnalysis: (id: number) => request<AnalysisRun>(`/api/analysis/runs/${id}/resume`, { method: "POST" }),
+  restrictions: (programId: number) => request<Restrictions>(`/api/programs/${programId}/restrictions`),
+  scopeRegistry: (programId: number) => request<ScopeRegistry>(`/api/programs/${programId}/scope-registry`),
+  programReportUrl: (programId: number, kind: "technical" | "executive", format: string) =>
+    `/api/programs/${programId}/analysis-report?kind=${kind}&format=${format}`,
 };

@@ -304,6 +304,14 @@ class Decision:
     target: str
     matched_rule: str | None = None
     host: str | None = None
+    # Scope Registry status (ScopeStatus value); empty for non-rule decisions (emergency stop, ...).
+    status: str = ""
+
+    @property
+    def scope_status(self) -> str:
+        if self.status:
+            return self.status
+        return "in_scope" if self.allowed else "unknown"
 
 
 def evaluate(raw_target: str, rules: list[Rule]) -> Decision:
@@ -311,19 +319,20 @@ def evaluate(raw_target: str, rules: list[Rule]) -> Decision:
     try:
         target = parse_target(raw_target)
     except InvalidTarget as exc:
-        return Decision(False, f"invalid target: {exc}", str(raw_target)[:2000])
+        return Decision(False, f"invalid target: {exc}", str(raw_target)[:2000], status="invalid")
 
     shown = target.display()
     for rule in rules:
         if rule.is_exclusion and rule.matches(target):
-            return Decision(False, "matches an out-of-scope rule", shown, rule.label(), target.host)
+            return Decision(False, "matches an out-of-scope rule", shown, rule.label(), target.host, "out_of_scope")
 
     in_scope = [r for r in rules if not r.is_exclusion]
     if not in_scope:
-        return Decision(False, "program has no in-scope rules; authorization unclear", shown, None, target.host)
+        return Decision(False, "program has no in-scope rules; authorization unclear", shown, None, target.host,
+                        "unknown")
 
     for rule in in_scope:
         if rule.matches(target):
-            return Decision(True, "matches an in-scope rule", shown, rule.label(), target.host)
+            return Decision(True, "matches an in-scope rule", shown, rule.label(), target.host, "in_scope")
 
-    return Decision(False, "not covered by any in-scope rule (default deny)", shown, None, target.host)
+    return Decision(False, "not covered by any in-scope rule (default deny)", shown, None, target.host, "unknown")

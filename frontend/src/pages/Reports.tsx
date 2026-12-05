@@ -3,7 +3,7 @@ import { Link, useLocation, useSearchParams } from "react-router";
 import { api, type Report, type ReportStatus } from "../api/client";
 import { PLATFORM_LABELS } from "../api/labels";
 import { useAsync } from "../api/useAsync";
-import { Button, Card, ErrorBox, PageTitle, StatusBadge, inputClass } from "../components/ui";
+import { Button, Card, ErrorBox, Loading, PageTitle, StatusBadge, inputClass } from "../components/ui";
 
 export default function Reports() {
   const programs = useAsync(api.listPrograms);
@@ -140,7 +140,7 @@ function ReportEditor({
   async function showPreview() {
     if (dirty && !(await save())) return;
     try {
-      const res = await fetch(api.reportExportUrl(id, "html"));
+      const res = await fetch(api.reportPreviewUrl(id));
       if (!res.ok) throw new Error(`Preview failed (${res.status})`);
       setPreview(await res.text());
       setTab("preview");
@@ -150,7 +150,7 @@ function ReportEditor({
   }
 
   if (report.error) return <ErrorBox message={report.error} />;
-  if (!r) return <Card><p className="text-sm text-slate-500">Loading…</p></Card>;
+  if (!r) return <Card><Loading /></Card>;
 
   return (
     <div className="space-y-4">
@@ -214,30 +214,55 @@ function ReportEditor({
           <Button onClick={() => save()} disabled={!dirty}>
             Save
           </Button>
-          <select
-            className={`${inputClass} w-auto`}
-            value={r.status}
-            onChange={(e) => save({ status: e.target.value as ReportStatus })}
-            aria-label="Report status"
-          >
-            <option value="draft">Draft</option>
-            <option value="ready">Ready to submit</option>
-            <option value="submitted">Submitted (by me)</option>
-          </select>
-          <a
-            className="bg-ink-700 rounded-md px-3 py-1.5 text-sm text-slate-200 hover:bg-ink-600"
-            href={api.reportExportUrl(id, "markdown")}
-          >
-            Download .md
-          </a>
-          <a
-            className="bg-ink-700 rounded-md px-3 py-1.5 text-sm text-slate-200 hover:bg-ink-600"
-            href={api.reportExportUrl(id, "html")}
-          >
-            Download .html
-          </a>
+          {r.status === "draft" && (
+            <Button
+              tone="secondary"
+              onClick={() => {
+                if (window.confirm("Approve this report? You confirm you reviewed every section and the finding was reproduced by you."))
+                  save({ status: "approved" });
+              }}
+            >
+              Approve
+            </Button>
+          )}
+          {r.status === "approved" && (
+            <Button
+              tone="secondary"
+              onClick={() => {
+                if (window.confirm("Mark as submitted? Only after YOU submitted it on the platform.")) save({ status: "submitted" });
+              }}
+            >
+              Mark submitted (by me)
+            </Button>
+          )}
+          {r.status !== "draft" && (
+            <Button tone="secondary" onClick={() => save({ status: "draft" })}>
+              Back to draft
+            </Button>
+          )}
+          {(["markdown", "html", "pdf"] as const).map((fmt) =>
+            r.status === "draft" ? (
+              <span
+                key={fmt}
+                title="Approve the report first"
+                className="bg-ink-800 cursor-not-allowed rounded-md px-3 py-1.5 text-sm text-slate-600"
+              >
+                Download .{fmt === "markdown" ? "md" : fmt}
+              </span>
+            ) : (
+              <a
+                key={fmt}
+                className="bg-ink-700 rounded-md px-3 py-1.5 text-sm text-slate-200 hover:bg-ink-600"
+                href={api.reportExportUrl(id, fmt)}
+              >
+                Download .{fmt === "markdown" ? "md" : fmt}
+              </a>
+            ),
+          )}
           <button
-            className="bg-ink-700 rounded-md px-3 py-1.5 text-sm text-slate-200 hover:bg-ink-600"
+            className="bg-ink-700 rounded-md px-3 py-1.5 text-sm text-slate-200 hover:bg-ink-600 disabled:cursor-not-allowed disabled:opacity-40"
+            disabled={r.status === "draft"}
+            title={r.status === "draft" ? "Approve the report first" : ""}
             onClick={() => navigator.clipboard?.writeText(content).then(() => setSaved("Copied to clipboard"))}
           >
             Copy Markdown
@@ -259,8 +284,8 @@ function ReportEditor({
           </Button>
         </div>
         <p className="mt-2 text-xs text-slate-500">
-          For a PDF, download the HTML and use your browser's “Print → Save as PDF”. Marking a report as submitted
-          moves a confirmed finding to “reported”.
+          Workflow: Draft → Approve (only possible once the finding is confirmed by your own review) → export → submit it
+          yourself on the platform → Mark submitted. Exports are disabled while the report is a draft.
         </p>
       </Card>
     </div>

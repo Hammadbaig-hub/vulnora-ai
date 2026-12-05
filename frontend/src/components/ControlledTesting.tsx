@@ -5,7 +5,15 @@ import { useAsync } from "../api/useAsync";
 import { Button, Card, ErrorBox, inputClass } from "./ui";
 
 // Safe, non-destructive checks against in-scope recon results (headers, CORS, redirects, reflection, .git).
-export default function ControlledTesting({ program, reconRunning }: { program: Program; reconRunning: boolean }) {
+export default function ControlledTesting({
+  program,
+  reconRunning,
+  network = true,
+}: {
+  program: Program;
+  reconRunning: boolean;
+  network?: boolean;
+}) {
   const checks = useAsync(api.listChecks);
   const scans = useAsync(() => api.listScans(program.id, 5, "safe_checks"), [program.id]);
   const [selected, setSelected] = useState<string[] | null>(null);
@@ -81,10 +89,16 @@ export default function ControlledTesting({ program, reconRunning }: { program: 
           {error && <ErrorBox message={error} />}
           <Button
             onClick={start}
-            disabled={running || reconRunning || !authorized || chosen.length === 0}
+            disabled={running || reconRunning || !authorized || chosen.length === 0 || !network}
             className="w-full"
           >
-            {running ? "Checks running…" : reconRunning ? "Wait for recon to finish" : "Run safe checks"}
+            {!network
+              ? "Network features are disabled"
+              : running
+                ? "Checks running…"
+                : reconRunning
+                  ? "Wait for recon to finish"
+                  : "Run safe checks"}
           </Button>
         </div>
         <div className="space-y-3">

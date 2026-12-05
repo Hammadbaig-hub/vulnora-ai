@@ -7,7 +7,23 @@ from sqlalchemy.orm import Session
 from ai_engine.providers import ProviderError, make_provider
 from ai_engine.service import is_local_url, load_config, run_attack_surface_analysis, save_config, test_connection
 from backend.deps import get_database, get_db
-from backend.schemas import AIAnalysisOut, AISettingsIn, AISettingsOut, AITestOut
+from datetime import UTC, datetime
+
+from backend.schemas import (
+    AIAnalysisOut,
+    AISettingsIn,
+    AISettingsOut,
+    AITestOut,
+    HypothesisReviewIn,
+    HypothesisReviewOut,
+)
+from database.enums import FindingSource, FindingStatus
+from database.models import Finding
+from evidence_collector.redaction import redact_text, redact_url
+from false_positive_analyzer.analyzer import fingerprint
+from scope_manager.enforcer import load_rules
+from scope_manager.rules import evaluate
+from vulnerability_analyzer.checks import CWE
 from database import audit
 from database.models import AIAnalysis, Program
 from database.session import Database
@@ -102,3 +118,57 @@ def get_analysis(analysis_id: int, db: Session = Depends(get_db)) -> AIAnalysis:
     if analysis is None:
         raise HTTPException(status_code=404, detail="Analysis not found")
     return analysis
+
+
+@router.post("/ai/analyses/{analysis_id}/hypotheses/{index}/review", response_model=HypothesisReviewOut)
+def review_hypothesis(analysis_id: int, index: int, payload: HypothesisReviewIn,
+                      db: Session = Depends(get_db)) -> HypothesisReviewOut:
+    """Human review of one hypothesis. Accepting creates an UNVERIFIED finding ('needs_review')."""
+    analysis = db.get(AIAnalysis, analysis_id)
+    if analysis is None:
+        raise HTTPException(status_code=404, detail="Analysis not found")
+    hyps = (analysis.result or {}).get("hypotheses", [])
+    if not 0 <= index < len(hyps):
+        raise HTTPException(status_code=404, detail="Hypothesis not found")
+    reviews = dict((analysis.result or {}).get("reviews", {}))
+    if str(index) in reviews:
+        raise HTTPException(status_code=409, detail=f"Already {reviews[str(index)]['decision']}ed")
+    h = hyps[index]
+    finding_id = None
+    if payload.decision == "accept":
+        try:
+            rules = load_rules(db, analysis.program_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail="A stored out-of-scope rule is invalid") from exc
+        decision = evaluate(h["target_url"], rules)
+        if not decision.allowed:
+            raise HTTPException(status_code=422, detail=f"Hypothesis target is not in scope: {decision.reason}")
+        url = redact_url(h["target_url"])[:2000]
+        checks = "\n".join(f"- {c}" for c in h.get("safe_checks", []))
+        finding = Finding(
+            program_id=analysis.program_id,
+            title=redact_text(h["title"], 300),
+            category=h["category"],
+            severity=h.get("suggested_severity") or "low",
+            status=FindingStatus.NEEDS_REVIEW,
+            confidence=min(float(h.get("confidence", 0.2)), 0.3),
+            affected_url=url,
+            description=redact_text(h["rationale"] + (f"\n\nSuggested safe checks (NOT performed):\n{checks}"
+                                                      if checks else "")),
+            cwe=CWE.get(h["category"]),
+            source=FindingSource.AI_HYPOTHESIS,
+            fingerprint=fingerprint(analysis.program_id, h["category"], url),
+            details={"hypothesis": {"analysis_id": analysis_id, "index": index, "engine": analysis.engine,
+                                    "fp_warnings": h.get("fp_warnings", []),
+                                    "evidence_refs": h.get("evidence_refs", [])}},
+        )
+        db.add(finding)
+        db.flush()
+        finding_id = finding.id
+    reviews[str(index)] = {"decision": payload.decision, "at": datetime.now(UTC).isoformat(),
+                           "note": redact_text(payload.note, 2000), "finding_id": finding_id}
+    analysis.result = {**(analysis.result or {}), "reviews": reviews}
+    audit.record(db, f"ai.hypothesis_{payload.decision}ed", actor="user", target=redact_url(h["target_url"]),
+                 program_id=analysis.program_id,
+                 details={"analysis_id": analysis_id, "index": index, "finding_id": finding_id})
+    return HypothesisReviewOut(analysis_id=analysis_id, index=index, decision=payload.decision, finding_id=finding_id)

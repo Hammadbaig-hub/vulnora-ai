@@ -1,5 +1,6 @@
 """Phase 5: safe checks (controlled testing) against the local practice lab."""
 
+import json
 import httpx
 import pytest
 
@@ -134,7 +135,9 @@ def test_full_scan_creates_redacted_findings(lab_client, database, lab):
     detail = lab_client.get(f"/api/findings/{cookie['id']}").json()
     ev = detail["evidence"][0]
     assert "labsession123" not in str(detail)                            # cookie value redacted everywhere
-    assert ev["response_headers"]["set-cookie"] == "[REDACTED]" and ev["sha256"] and ev["redacted"] is True
+    # The cookie VALUE is never stored; name and attributes are kept for session analysis.
+    assert ev["response_headers"]["set-cookie"] == "session=[REDACTED]; Path=/"
+    assert "labsession123" not in json.dumps(ev) and ev["sha256"] and ev["redacted"] is True
     assert lab_client.get(f"/api/evidence/{ev['id']}/verify").json()["intact"] is True
 
     actions = {e["action"] for e in lab_client.get("/api/audit", params={"limit": 500}).json()}

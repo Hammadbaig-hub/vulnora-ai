@@ -12,6 +12,8 @@ Checks, in order (any failure = BLOCKED and audited):
   2. The program exists and is active.
   3. The HTTP method is allowed (destructive methods are never allowed).
   4. Scope rules (see scope_manager.rules) -> default deny.
+  5. DNS guard (traffic only): an in-scope name that resolves to an internal address
+     not explicitly in scope is blocked (see scope_manager.registry).
 Every decision, allowed or blocked, is written to the audit log.
 A ScanGuard halts permanently after its first violation.
 """
@@ -30,6 +32,7 @@ from database.enums import AuditDecision
 from database.models import AppSetting, Asset, Program, ScopeRule
 from database.session import Database
 from scope_manager.rate_limiter import RateLimiter
+from scope_manager.registry import Resolver, check_resolution
 from scope_manager.rules import Decision, Rule, evaluate, make_rule
 
 logger = logging.getLogger("bughunter.scope")
@@ -39,6 +42,7 @@ FORBIDDEN_METHODS = frozenset({"PUT", "PATCH", "DELETE", "TRACE", "CONNECT"})
 SAFE_DEFAULT_METHODS = ("GET", "HEAD", "OPTIONS")
 CONFIGURABLE_METHODS = ("GET", "HEAD", "OPTIONS", "POST")
 EMERGENCY_STOP_KEY = "emergency_stop"
+NETWORK_KEY = "network_features"
 
 
 class ScopeViolation(Exception):
@@ -67,10 +71,14 @@ def load_rules(db: Session, program_id: int) -> list[Rule]:
 
 
 class ScopeEnforcer:
-    def __init__(self, database: Database, global_max_rps: float, rate_limiter: RateLimiter | None = None) -> None:
+    def __init__(self, database: Database, global_max_rps: float, rate_limiter: RateLimiter | None = None,
+                 network_default: bool = True, dns_guard: bool = False, resolver: Resolver | None = None) -> None:
         self.database = database
         self.global_max_rps = global_max_rps
         self.rate_limiter = rate_limiter or RateLimiter()
+        self.network_default = network_default
+        self.dns_guard = dns_guard
+        self.resolver = resolver
 
     # ------------------------------------------------------------------ sessions
     @contextmanager
@@ -101,18 +109,44 @@ class ScopeEnforcer:
             )
         logger.warning("emergency stop %s by %s %s", "ON" if active else "OFF", actor, reason)
 
+    # --------------------------------------------------------- network features
+    def network_enabled(self, db: Session | None = None) -> bool:
+        """Recon / safe checks may only send traffic when this is on (off by default in the app)."""
+        with self._session(db) as s:
+            setting = s.get(AppSetting, NETWORK_KEY)
+            return self.network_default if setting is None else setting.value == "on"
+
+    def set_network_enabled(self, enabled: bool, *, actor: str = "user", reason: str = "",
+                            db: Session | None = None) -> None:
+        with self._session(db) as s:
+            setting = s.get(AppSetting, NETWORK_KEY) or AppSetting(key=NETWORK_KEY, value="off")
+            setting.value = "on" if enabled else "off"
+            s.add(setting)
+            audit.record(s, "scope.network_enabled" if enabled else "scope.network_disabled", actor=actor,
+                         decision=AuditDecision.INFO if enabled else AuditDecision.BLOCKED,
+                         details={"reason": reason})
+        logger.warning("network features %s by %s %s", "ENABLED" if enabled else "DISABLED", actor, reason)
+
     # -------------------------------------------------------------------- checks
     def effective_rps(self, program: Program) -> float:
         return min(program.max_requests_per_second or self.global_max_rps, self.global_max_rps)
 
-    def evaluate(self, db: Session, program_id: int, target: str, method: str = "GET") -> Decision:
-        """Pure decision (no audit). Use `check` for anything that sends traffic."""
+    def evaluate(self, db: Session, program_id: int, target: str, method: str = "GET", traffic: bool = True) -> Decision:
+        """Pure decision (no audit). Use `check` for anything that sends traffic.
+
+        `traffic=False` is only for the manual "would this be allowed?" test, which sends nothing.
+        """
         method = (method or "GET").upper()
         if self.is_stopped(db):
             return Decision(False, "emergency stop is active", str(target)[:2000])
+        if traffic and not self.network_enabled(db):
+            return Decision(False, "network features are disabled (enable them on the Reconnaissance page)",
+                            str(target)[:2000])
         program = db.get(Program, program_id)
         if program is None:
             return Decision(False, "unknown program; authorization unclear", str(target)[:2000])
+        if program.archived:
+            return Decision(False, "program is archived", str(target)[:2000])
         if not program.is_active:
             return Decision(False, "program is inactive", str(target)[:2000])
         if method in FORBIDDEN_METHODS:
@@ -124,7 +158,13 @@ class ScopeEnforcer:
             rules = load_rules(db, program_id)
         except ValueError:
             return Decision(False, "a stored out-of-scope rule is invalid; fix scope before testing", str(target)[:2000])
-        return evaluate(target, rules)
+        decision = evaluate(target, rules)
+        if decision.allowed and traffic and self.dns_guard:
+            verdict = check_resolution(target, rules, self.resolver)
+            if not verdict.allowed:
+                return Decision(False, verdict.reason, decision.target, decision.matched_rule, decision.host,
+                                "out_of_scope")
+        return decision
 
     def check(
         self,
@@ -135,10 +175,11 @@ class ScopeEnforcer:
         actor: str = "system",
         action: str = "scope.check",
         db: Session | None = None,
+        traffic: bool = True,
     ) -> Decision:
         """Evaluate and write the decision to the audit log."""
         with self._session(db) as s:
-            decision = self.evaluate(s, program_id, target, method)
+            decision = self.evaluate(s, program_id, target, method, traffic=traffic)
             audit.record(
                 s,
                 action,
@@ -181,7 +222,12 @@ class ScopeEnforcer:
         changed = 0
         for asset in db.scalars(select(Asset).where(Asset.program_id == program_id)):
             decision = evaluate(asset.url or asset.host, rules)
+            if asset.scope_status != decision.scope_status:
+                asset.scope_status = decision.scope_status
             if asset.in_scope != decision.allowed or asset.scope_reason != decision.reason:
+                if asset.in_scope != decision.allowed:
+                    from reconnaissance.inventory import record_changes  # local import: avoids a cycle
+                    record_changes(asset, {"in_scope": [asset.in_scope, decision.allowed]}, "scope-change")
                 asset.in_scope = decision.allowed
                 asset.scope_reason = decision.reason
                 changed += 1

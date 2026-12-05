@@ -106,3 +106,18 @@ guard.wait_turn("app.example.com")            # waits for the per-host rate limi
 bash scripts/test.sh
 ```
 All tests must pass (95 at the end of Phase 2).
+
+## Import preview, CSV and history
+
+- **Preview** parses the data and shows every rule (new / already present) plus warnings
+  before anything is saved. Nothing is stored until you click **Save**.
+- **CSV (Bugcrowd / generic)**: a target column (`target`, `identifier`, `asset`, `uri`,
+  `url`, `name`, `value`) **and** an explicit scope column (`in_scope`, `scope`,
+  `eligible`, `eligible_for_submission`, `status`) with values such as in/out, yes/no or
+  true/false. Without a scope column nothing is imported, so a CSV can never widen the
+  scope by accident.
+- Single-label hostnames (e.g. a word copied from the policy text) are flagged.
+- Every saved import keeps its **original data** (Import history → *view original*).
+- Excluding an asset from the inventory adds an exact out-of-scope rule.
+- API: `POST /api/programs/{id}/scope/import` (`dry_run`, `source_name`),
+  `GET /api/programs/{id}/scope/imports[/{import_id}]`.

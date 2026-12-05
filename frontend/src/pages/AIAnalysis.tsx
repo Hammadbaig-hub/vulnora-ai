@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
-import { api, type AIAnalysis as Analysis, type Hypothesis, type Program } from "../api/client";
+import { api, type AIAnalysis as Analysis, type Hypothesis, type HypothesisReview, type Program } from "../api/client";
 import { CATEGORY_NAMES } from "../api/labels";
 import { useAsync } from "../api/useAsync";
-import { Card, ErrorBox, PageTitle } from "../components/ui";
+import { Card, ErrorBox, PageTitle, SeverityBadge } from "../components/ui";
 
 const input =
   "rounded-md border border-ink-600 bg-ink-800 px-3 py-2 text-sm text-slate-100 outline-none focus:border-accent";
@@ -116,7 +116,7 @@ function ProgramAnalysis({ program }: { program: Program }) {
         )}
       </Card>
       {analyses.error && <ErrorBox message={analyses.error} />}
-      {latest && <AnalysisView analysis={latest} />}
+      {latest && <AnalysisView analysis={latest} onReviewed={analyses.reload} />}
       {analyses.data && analyses.data.length > 1 && (
         <p className="text-xs text-slate-500">
           {analyses.data.length - 1} earlier analysis run(s) are kept in the database.
@@ -126,7 +126,7 @@ function ProgramAnalysis({ program }: { program: Program }) {
   );
 }
 
-function AnalysisView({ analysis }: { analysis: Analysis }) {
+function AnalysisView({ analysis, onReviewed }: { analysis: Analysis; onReviewed: () => void }) {
   const hyps = analysis.result.hypotheses ?? [];
   const [category, setCategory] = useState("");
   const counts = useMemo(() => {
@@ -196,46 +196,63 @@ function AnalysisView({ analysis }: { analysis: Analysis }) {
       )}
       <div className="grid gap-3 lg:grid-cols-2">
         {shown.map((h, i) => (
-          <HypothesisCard key={`${h.category}-${h.target_url}-${i}`} h={h} programId={analysis.program_id} />
+          <HypothesisCard
+            key={`${h.category}-${h.target_url}-${i}`}
+            h={h}
+            analysisId={analysis.id}
+            index={hyps.indexOf(h)}
+            review={analysis.result.reviews?.[String(hyps.indexOf(h))]}
+            onReviewed={onReviewed}
+          />
         ))}
       </div>
     </>
   );
 }
 
-function HypothesisCard({ h, programId }: { h: Hypothesis; programId: number }) {
+function HypothesisCard({
+  h,
+  analysisId,
+  index,
+  review,
+  onReviewed,
+}: {
+  h: Hypothesis;
+  analysisId: number;
+  index: number;
+  review?: HypothesisReview;
+  onReviewed: () => void;
+}) {
   const navigate = useNavigate();
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  async function track() {
+  async function decide(decision: "accept" | "reject") {
     setSaving(true);
     setError(null);
     try {
-      const f = await api.createFinding(programId, {
-        title: h.title,
-        category: h.category,
-        severity: h.priority === "high" ? "medium" : "low",
-        affected_url: h.target_url,
-        description: h.rationale,
-        steps_to_reproduce: h.safe_checks.join("\n"),
-        confidence: h.confidence,
-        source: "ai_hypothesis",
-      });
-      navigate(`/findings?id=${f.id}`);
+      const res = await api.reviewHypothesis(analysisId, index, decision);
+      if (res.finding_id) navigate(`/findings?id=${res.finding_id}`);
+      else onReviewed();
     } catch (err) {
       setError((err as Error).message);
+    } finally {
       setSaving(false);
     }
   }
 
   return (
-    <Card>
+    <Card className={review?.decision === "reject" ? "opacity-50" : ""}>
       <div className="flex flex-wrap items-center gap-2">
         <span className={`rounded px-2 py-0.5 font-mono text-[11px] uppercase ${PRIORITY_STYLE[h.priority]}`}>
           {h.priority}
         </span>
         <span className="text-xs text-slate-400">{CATEGORY_NAMES[h.category] ?? h.category}</span>
+        {h.suggested_severity && (
+          <span className="text-xs text-slate-500">
+            suggested severity <SeverityBadge severity={h.suggested_severity} />
+          </span>
+        )}
         <span className="ml-auto font-mono text-[11px] text-slate-500" title="Model/heuristic confidence that this is worth checking">
           {Math.round(h.confidence * 100)}%
         </span>
@@ -250,11 +267,40 @@ function HypothesisCard({ h, programId }: { h: Hypothesis; programId: number }) 
           ))}
         </ul>
       )}
-      <div className="mt-3 flex items-center gap-3">
-        <button onClick={track} disabled={saving} className="text-accent text-xs hover:underline disabled:opacity-50">
-          {saving ? "Creating…" : "Track as potential finding →"}
-        </button>
-        <span className="text-[11px] text-slate-500">You verify it; nothing is tested automatically.</span>
+      {(h.fp_warnings ?? []).length > 0 && (
+        <ul className="text-warn mt-2 list-disc space-y-0.5 pl-5 text-[11px]">
+          {h.fp_warnings.map((w, i) => (
+            <li key={i}>{w}</li>
+          ))}
+        </ul>
+      )}
+      {(h.evidence_refs ?? []).length > 0 && (
+        <p className="mt-1 text-[11px] text-slate-500">Based on: {h.evidence_refs.join(" · ")}</p>
+      )}
+      <div className="mt-3 flex flex-wrap items-center gap-3">
+        {review ? (
+          <span className="text-xs text-slate-400">
+            {review.decision === "accept" ? "Accepted" : "Rejected"} {new Date(review.at).toLocaleString()}
+            {review.finding_id && (
+              <>
+                {" "}·{" "}
+                <Link to={`/findings?id=${review.finding_id}`} className="text-accent hover:underline">
+                  finding #{review.finding_id}
+                </Link>
+              </>
+            )}
+          </span>
+        ) : (
+          <>
+            <button onClick={() => decide("accept")} disabled={saving} className="text-accent text-xs hover:underline disabled:opacity-50">
+              Accept as unverified finding →
+            </button>
+            <button onClick={() => decide("reject")} disabled={saving} className="text-xs text-slate-400 hover:underline disabled:opacity-50">
+              Reject
+            </button>
+            <span className="text-[11px] text-slate-500">Human review: nothing is tested or confirmed automatically.</span>
+          </>
+        )}
       </div>
       {error && (
         <div className="mt-2">

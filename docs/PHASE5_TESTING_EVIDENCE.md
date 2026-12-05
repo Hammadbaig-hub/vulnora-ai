@@ -5,6 +5,8 @@ Phase 5 turns reconnaissance results into **potential findings** backed by
 
 ## Safety rules (always on)
 
+- **Network features are off by default.** Enable them on the Reconnaissance page first
+  (audited). While they are off, the enforcement engine blocks every request.
 - Safe checks only use targets that recon stored as **in scope** (live hosts and endpoints).
 - Each request is checked by the Scope Enforcement Engine and written to the audit log.
   A target that the scope rules do not allow is **skipped and never sent**.
@@ -31,18 +33,24 @@ marked **false positive** is never re-opened.
 
 ## Using it
 
-1. **Reconnaissance** → run a recon scan for the program.
+1. **Reconnaissance** → *Enable network features* → run a recon scan for the program
+   (or import approved assets).
 2. In the same page, open **Controlled testing · safe checks**, pick checks, tick the
    authorization box, then click **Run safe checks**.
 3. Open **Findings** (or click *Review findings →*).
 
 ## Findings
 
-- Create findings manually (**New finding**), from an AI hypothesis (**AI Analysis** →
-  *Track as potential finding*), or from safe checks.
+- Create findings manually (**New finding**), import them (**Import findings**, JSON or
+  CSV), accept an AI hypothesis (**AI Analysis** → *Accept as unverified finding*), or
+  from safe checks.
+- Each finding shows its current **scope status**, re-evaluated against today's rules.
 - The affected URL must be **in scope**. Out-of-scope URLs are refused.
-- Status: `potential` → `confirmed` → `reported` (or `false_positive` / `duplicate`).
-  - `confirmed` and `reported` require at least one evidence item.
+- Status: `new` (manual / imported) · `needs_review` (accepted AI hypothesis) · `potential`
+  (safe check) → `confirmed` (by **human** review) → `submitted` → `resolved`, or
+  `false_positive` / `duplicate`.
+  - `confirmed`, `submitted` and `resolved` require at least one evidence item.
+  - `submitted` and `resolved` require the finding to be confirmed first.
   - `duplicate` requires choosing the original finding of the same program. The app
     suggests likely duplicates (same category, host and path).
 - Classification: category (with CWE), severity, confidence, description, steps to
@@ -82,12 +90,12 @@ Starts a deliberately vulnerable app on http://127.0.0.1:8081. It listens on loo
 only, so it is unreachable from your network. Then:
 
 1. **Programs** → add "Local Practice Lab" (platform *Custom*).
-2. **Scope Manager** → import:
+2. **Scope Manager** → import (Preview, then Save):
    ```
    http://127.0.0.1:8081/
    !/admin
    ```
-3. **Reconnaissance** → *Start recon*, then *Run safe checks*.
+3. **Reconnaissance** → *Enable network features* → *Start recon*, then *Run safe checks*.
 
 Expected: 7 potential findings (exposed .git, CORS with credentials, reflected input on
 `/search`, open redirect on `/go`, cookie flags, missing headers, version banner).
@@ -103,6 +111,7 @@ be reported. They exist to prove that the checks avoid false positives.
 | GET | `/api/scans?scan_type=safe_checks` | Runs and their progress; stop with `POST /api/scans/{id}/stop` |
 | GET | `/api/findings` | List (`program_id`, `status`, `severity`, `category`, `source`, `search`, `limit`, `offset`) |
 | POST | `/api/programs/{id}/findings` | Create a finding |
+| POST | `/api/programs/{id}/findings/import` | Import findings (`format`: `json` / `csv`) |
 | GET / PATCH / DELETE | `/api/findings/{id}` | Detail (with evidence and possible duplicates) / classify / delete |
 | GET / POST | `/api/findings/{id}/evidence` | List / add evidence (`kind`: `http`, `note`, `file` as base64) |
 | GET | `/api/evidence/{id}/file` | Download an attachment |

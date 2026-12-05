@@ -40,7 +40,9 @@ def test_hackerone_report(client, setup):
                     "**Weakness:** CWE-79", "**Severity:** Medium", "1. Open the URL", "2. See the alert"):
         assert section in md, section
     assert "topsecretcookie" not in md
-    assert any("POTENTIAL" in w for w in r["warnings"])
+    assert any("not confirmed by human review" in w for w in r["warnings"])
+    assert "UNVERIFIED DRAFT" in md and "**Category:** Cross-Site Scripting" in md
+    assert "## References" in md and "https://cwe.mitre.org/data/definitions/79.html" in md
     assert "````http" in md                       # fence longer than the ``` inside the evidence
 
 
@@ -80,12 +82,28 @@ def test_edit_status_and_submission_flow(client, setup):
     _, f = setup()
     r = gen(client, f["id"]).json()
     upd = client.patch(f"/api/reports/{r['id']}", json={"content_markdown": "# Edited\npassword=hunter2hunter",
-                                                        "title": "New title", "status": "ready"}).json()
-    assert upd["title"] == "New title" and upd["status"] == "ready" and "hunter2hunter" not in upd["content_markdown"]
+                                                        "title": "New title"}).json()
+    assert upd["title"] == "New title" and upd["status"] == "draft" and "hunter2hunter" not in upd["content_markdown"]
+    # Human approval requires a finding confirmed by human review.
+    res = client.patch(f"/api/reports/{r['id']}", json={"status": "approved"})
+    assert res.status_code == 409 and "Confirm it by human review" in res.json()["detail"]
     client.patch(f"/api/findings/{f['id']}", json={"status": "confirmed"})
+    assert client.patch(f"/api/reports/{r['id']}", json={"status": "submitted"}).status_code == 409  # approve first
+    assert client.patch(f"/api/reports/{r['id']}", json={"status": "approved"}).json()["status"] == "approved"
     client.patch(f"/api/reports/{r['id']}", json={"status": "submitted"})
-    assert client.get(f"/api/findings/{f['id']}").json()["status"] == "reported"
+    assert client.get(f"/api/findings/{f['id']}").json()["status"] == "submitted"
     assert client.patch(f"/api/reports/{r['id']}", json={"status": "sent-by-robot"}).status_code == 422
+
+
+def test_approval_removes_unverified_banner(client, setup):
+    _, f = setup()
+    r = gen(client, f["id"]).json()
+    assert "UNVERIFIED DRAFT" in r["content_markdown"]
+    client.patch(f"/api/findings/{f['id']}", json={"status": "confirmed"})
+    approved = client.patch(f"/api/reports/{r['id']}", json={"status": "approved"}).json()
+    assert "UNVERIFIED" not in approved["content_markdown"]
+    fresh = gen(client, f["id"]).json()
+    assert "UNVERIFIED" not in fresh["content_markdown"] and not any("not confirmed" in w for w in fresh["warnings"])
 
 
 def test_list_get_delete(client, setup):
@@ -98,9 +116,27 @@ def test_list_get_delete(client, setup):
     assert client.get(f"/api/reports/{r['id']}").status_code == 404
 
 
-def test_export_markdown_and_html(client, setup):
-    _, f = setup(description="<script>alert(1)</script> & <img src=x onerror=alert(1)>")
+def approve(client, f, r):
+    client.patch(f"/api/findings/{f['id']}", json={"status": "confirmed"})
+    assert client.patch(f"/api/reports/{r['id']}", json={"status": "approved"}).status_code == 200
+
+
+def test_export_requires_approval_preview_does_not(client, setup):
+    _, f = setup()
     r = gen(client, f["id"]).json()
+    for fmt in ("markdown", "html", "pdf"):
+        res = client.get(f"/api/reports/{r['id']}/export", params={"format": fmt})
+        assert res.status_code == 409 and "Approve" in res.json()["detail"]
+    preview = client.get(f"/api/reports/{r['id']}/preview")
+    assert preview.status_code == 200 and "sandbox" in preview.headers["content-security-policy"]
+    assert "UNVERIFIED DRAFT" in preview.text
+    assert not [e for e in client.get("/api/audit", params={"action": "report.exported"}).json()]
+
+
+def test_export_markdown_html_pdf(client, setup):
+    _, f = setup(description="<script>alert(1)</script> & <img src=x onerror=alert(1)> ünïcödé ✓")
+    r = gen(client, f["id"]).json()
+    approve(client, f, r)
     md = client.get(f"/api/reports/{r['id']}/export", params={"format": "markdown"})
     assert md.status_code == 200 and md.headers["content-type"].startswith("text/markdown")
     assert "attachment" in md.headers["content-disposition"] and ".md" in md.headers["content-disposition"]
@@ -108,9 +144,19 @@ def test_export_markdown_and_html(client, setup):
     body = html_res.text
     assert "<script>alert" not in body and "&lt;script&gt;" in body and "<img" not in body
     assert "Content-Security-Policy" in body and "default-src 'none'" in body
+    pdf = client.get(f"/api/reports/{r['id']}/export", params={"format": "pdf"})
+    assert pdf.status_code == 200 and pdf.headers["content-type"] == "application/pdf"
+    assert pdf.content.startswith(b"%PDF") and len(pdf.content) > 1000 and ".pdf" in pdf.headers["content-disposition"]
     assert client.get(f"/api/reports/{r['id']}/export", params={"format": "exe"}).status_code == 422
     actions = [e["action"] for e in client.get("/api/audit", params={"action": "report."}).json()]
-    assert "report.exported" in actions and "report.generated" in actions
+    assert actions.count("report.exported") == 3 and "report.generated" in actions
+
+
+def test_pdf_renderer_without_system_fonts(monkeypatch):
+    import report_generator.generator as gen_mod
+    monkeypatch.setattr(gen_mod, "_find_fonts", lambda: None)
+    out = gen_mod.to_pdf("T", "# Title ✓\n\n> **UNVERIFIED DRAFT** – x\n\n```\ncode\n```\n\n- item")
+    assert out.startswith(b"%PDF")
 
 
 def test_markdown_to_html_unit():

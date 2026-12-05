@@ -5,6 +5,7 @@ import { useAsync } from "../api/useAsync";
 
 const NAV = [
   { to: "/", label: "Dashboard" },
+  { to: "/analysis", label: "Start Analysis" },
   { to: "/programs", label: "Programs" },
   { to: "/scope", label: "Scope Manager" },
   { to: "/recon", label: "Reconnaissance" },

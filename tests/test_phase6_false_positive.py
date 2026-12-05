@@ -101,7 +101,7 @@ def test_review_endpoint_rules_only_never_changes_status(client, pid):
     res = client.post(f"/api/findings/{f['id']}/review", json={"use_ai": False}).json()
     assert res["engine"] == "rules" and res["verdict"] == "likely_valid"
     after = client.get(f"/api/findings/{f['id']}").json()
-    assert after["status"] == "potential" and after["reviewed_at"] and after["fp_reasoning"]
+    assert after["status"] == "new" and after["reviewed_at"] and after["fp_reasoning"]
     assert after["details"]["review"]["verdict"] == "likely_valid"
     assert client.get("/api/audit", params={"action": "finding.reviewed"}).json()[0]["actor"] == "rules"
     assert client.post("/api/findings/999/review", json={}).status_code == 404
