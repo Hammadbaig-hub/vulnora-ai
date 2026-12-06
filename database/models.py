@@ -10,7 +10,7 @@ AuditLog stands alone so log entries survive even if a program is deleted.
 
 from datetime import UTC, datetime
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import JSON, event, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from database.enums import AuditDecision, FindingStatus, ScanStatus, Severity
@@ -41,6 +41,8 @@ class Program(TimestampMixin, Base):
     extra_headers: Mapped[dict] = mapped_column(JSON, default=dict)
     # Program handle on the platform, e.g. "acme" for hackerone.com/acme or bugcrowd.com/acme.
     platform_handle: Mapped[str | None] = mapped_column(String(200))
+    description: Mapped[str | None] = mapped_column(Text)
+    archived: Mapped[bool] = mapped_column(Boolean, default=False)   # hidden, and all testing blocked
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
 
     scope_rules: Mapped[list["ScopeRule"]] = relationship(back_populates="program", cascade="all, delete-orphan")
@@ -48,6 +50,7 @@ class Program(TimestampMixin, Base):
     scans: Mapped[list["Scan"]] = relationship(back_populates="program", cascade="all, delete-orphan")
     findings: Mapped[list["Finding"]] = relationship(back_populates="program", cascade="all, delete-orphan")
     endpoints: Mapped[list["Endpoint"]] = relationship(back_populates="program", cascade="all, delete-orphan")
+    scope_imports: Mapped[list["ScopeImport"]] = relationship(back_populates="program", cascade="all, delete-orphan")
 
 
 class ScopeRule(TimestampMixin, Base):
@@ -61,6 +64,25 @@ class ScopeRule(TimestampMixin, Base):
     notes: Mapped[str | None] = mapped_column(Text)
 
     program: Mapped[Program] = relationship(back_populates="scope_rules")
+
+
+class ScopeImport(Base):
+    """The original data of every scope import, kept unchanged for reference."""
+
+    __tablename__ = "scope_imports"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    program_id: Mapped[int] = mapped_column(ForeignKey("programs.id", ondelete="CASCADE"), index=True)
+    format: Mapped[str] = mapped_column(String(30))
+    source_name: Mapped[str | None] = mapped_column(String(255))
+    raw_content: Mapped[str] = mapped_column(Text)
+    added: Mapped[int] = mapped_column(Integer, default=0)
+    skipped: Mapped[int] = mapped_column(Integer, default=0)
+    warnings: Mapped[list] = mapped_column(JSON, default=list)
+    replaced: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    program: Mapped[Program] = relationship(back_populates="scope_imports")
 
 
 class Asset(Base):
@@ -81,6 +103,12 @@ class Asset(Base):
     web_server: Mapped[str | None] = mapped_column(String(200))
     last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     discovered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    verification_status: Mapped[str] = mapped_column(String(20), default="unverified")   # AssetVerification
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    # Change history: [{"at": iso, "source": str, "changes": {field: [old, new]}}], newest last, capped.
+    history: Mapped[list] = mapped_column(JSON, default=list)
+    # Scope Registry classification (ScopeStatus): in_scope | out_of_scope | unknown | invalid.
+    scope_status: Mapped[str | None] = mapped_column(String(20), index=True)
 
     program: Mapped[Program] = relationship(back_populates="assets")
 
@@ -104,6 +132,9 @@ class Endpoint(Base):
     in_scope: Mapped[bool] = mapped_column(Boolean, default=False)
     scope_reason: Mapped[str | None] = mapped_column(Text)
     discovered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # Set by the analysis engine: what the endpoint does and what its parameters are for.
+    function: Mapped[str | None] = mapped_column(String(40))
+    analysis: Mapped[dict] = mapped_column(JSON, default=dict)
 
     program: Mapped[Program] = relationship(back_populates="endpoints")
 
@@ -144,12 +175,18 @@ class Finding(TimestampMixin, Base):
     impact: Mapped[str | None] = mapped_column(Text)
     steps_to_reproduce: Mapped[str | None] = mapped_column(Text)
     remediation: Mapped[str | None] = mapped_column(Text)
+    reference_links: Mapped[str | None] = mapped_column(Text)   # one URL / reference per line
     cwe: Mapped[str | None] = mapped_column(String(20))
     source: Mapped[str] = mapped_column(String(30), default="manual")         # FindingSource
     check_id: Mapped[str | None] = mapped_column(String(60))                    # safe check that produced it
     fingerprint: Mapped[str | None] = mapped_column(String(64), index=True)     # duplicate detection
     details: Mapped[dict] = mapped_column(JSON, default=dict)                   # check data + review result
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # v7: evidence strength (FindingClassification), why it may be a false positive, what it rests on.
+    classification: Mapped[str | None] = mapped_column(String(30), index=True)
+    fp_warnings: Mapped[list] = mapped_column(JSON, default=list)
+    evidence_refs: Mapped[list] = mapped_column(JSON, default=list)
+    analysis_run_id: Mapped[int | None] = mapped_column(Integer, index=True)   # no FK: runs may be pruned
 
     program: Mapped[Program] = relationship(back_populates="findings")
     evidence: Mapped[list["Evidence"]] = relationship(back_populates="finding", cascade="all, delete-orphan")
@@ -239,3 +276,44 @@ class AIAnalysis(Base):
     duration_ms: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AnalysisRun(Base):
+    """One "Start analysis" run of the orchestrator: progress, per-module state and results.
+
+    `checkpoint` holds everything needed to resume an interrupted run without redoing
+    completed modules.
+    """
+
+    __tablename__ = "analysis_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    program_id: Mapped[int] = mapped_column(ForeignKey("programs.id", ondelete="CASCADE"), index=True)
+    status: Mapped[str] = mapped_column(String(20), default="pending")       # AnalysisStatus
+    stage: Mapped[str] = mapped_column(String(40), default="queued")
+    progress: Mapped[float] = mapped_column(Float, default=0.0)             # 0..100
+    options: Mapped[dict] = mapped_column(JSON, default=dict)
+    modules: Mapped[dict] = mapped_column(JSON, default=dict)               # {module_id: {status, signals, ...}}
+    stats: Mapped[dict] = mapped_column(JSON, default=dict)
+    checkpoint: Mapped[dict] = mapped_column(JSON, default=dict)
+    log: Mapped[list] = mapped_column(JSON, default=list)                   # [{at, stage, message}]
+    summary: Mapped[str | None] = mapped_column(Text)
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+@event.listens_for(Finding, "before_insert")
+def _default_classification(_mapper, _connection, finding: Finding) -> None:
+    """Every finding carries an evidence classification, whichever module created it."""
+    if finding.classification:
+        return
+    if finding.status == "false_positive":
+        finding.classification = "false_positive"
+    elif finding.source == "ai_hypothesis":
+        finding.classification = "hypothesis"
+    elif finding.status == "potential":
+        finding.classification = "potential"
+    else:
+        finding.classification = "needs_review"

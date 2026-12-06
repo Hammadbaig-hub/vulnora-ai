@@ -43,6 +43,10 @@ def start_checks(
         )
     if enforcer.is_stopped(db):
         raise HTTPException(status_code=409, detail="Emergency stop is active")
+    if not enforcer.network_enabled(db):
+        raise HTTPException(status_code=409, detail="Network features are disabled; enable them first")
+    if program.archived:
+        raise HTTPException(status_code=409, detail="Program is archived")
     if not program.is_active:
         raise HTTPException(status_code=409, detail="Program is inactive")
     has_in_scope = db.scalar(select(func.count()).select_from(ScopeRule).where(

@@ -13,7 +13,8 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from backend import __version__
-from backend.api import ai, checks, findings, programs, recon, reports, scope, system
+from analysis_engine.orchestrator import AnalysisOrchestrator, mark_interrupted_runs
+from backend.api import ai, analysis, checks, findings, programs, recon, reports, scope, system
 from backend.config import get_settings
 from backend.logging_config import setup_logging
 from database import audit
@@ -28,7 +29,7 @@ logger = logging.getLogger("bughunter.app")
 def create_app(database: Database | None = None, http_transport=None, evidence_dir: Path | None = None) -> FastAPI:
     """Build the app. Tests pass a temporary `database`, a fake `http_transport` and an `evidence_dir`."""
     settings = get_settings()
-    setup_logging(settings.log_level, to_file=database is None)
+    setup_logging(settings.log_level, to_file=database is None, fmt=settings.log_format)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -36,11 +37,17 @@ def create_app(database: Database | None = None, http_transport=None, evidence_d
         db.create_all()
         app.state.database = db
         app.state.http_transport = http_transport
-        app.state.enforcer = ScopeEnforcer(db, settings.default_requests_per_second)
+        app.state.enforcer = ScopeEnforcer(db, settings.default_requests_per_second,
+                                           network_default=settings.network_features_default,
+                                           dns_guard=settings.dns_guard)
         app.state.recon_engine = ReconEngine(db, app.state.enforcer, transport=http_transport)
         app.state.check_engine = SafeCheckEngine(db, app.state.enforcer, transport=http_transport)
+        app.state.analysis_engine = AnalysisOrchestrator(db, app.state.enforcer, transport=http_transport)
         app.state.evidence_dir = Path(evidence_dir or settings.evidence_dir)
         app.state.evidence_dir.mkdir(parents=True, exist_ok=True)
+        runs = mark_interrupted_runs(db)
+        if runs:
+            logger.warning("marked %s interrupted analysis run(s) as resumable", runs)
         interrupted = mark_interrupted_scans(db)
         if interrupted:
             logger.warning("marked %s interrupted scan(s) as failed", interrupted)
@@ -66,6 +73,7 @@ def create_app(database: Database | None = None, http_transport=None, evidence_d
     app.include_router(findings.router)
     app.include_router(checks.router)
     app.include_router(reports.router)
+    app.include_router(analysis.router)
     return app
 
 

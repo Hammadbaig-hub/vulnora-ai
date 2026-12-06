@@ -13,7 +13,7 @@ The schema version reached is stored in app_settings under "schema_version".
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 7
 
 # (table, column, SQL type + default)
 _ADDED_COLUMNS: list[tuple[str, str, str]] = [
@@ -47,11 +47,54 @@ _ADDED_COLUMNS: list[tuple[str, str, str]] = [
     ("evidence", "redacted", "BOOLEAN NOT NULL DEFAULT TRUE"),
     ("reports", "status", "VARCHAR(20) NOT NULL DEFAULT 'draft'"),
     ("reports", "updated_at", "TIMESTAMP WITH TIME ZONE"),
+    # Version 6: archive, asset inventory, references
+    ("programs", "description", "TEXT"),
+    ("programs", "archived", "BOOLEAN NOT NULL DEFAULT FALSE"),
+    ("assets", "verification_status", "VARCHAR(20) NOT NULL DEFAULT 'unverified'"),
+    ("assets", "updated_at", "TIMESTAMP WITH TIME ZONE"),
+    ("assets", "history", "JSON NOT NULL DEFAULT '[]'"),
+    ("findings", "reference_links", "TEXT"),
+    # Version 7: scope registry, endpoint classification, evidence-based finding classification
+    ("assets", "scope_status", "VARCHAR(20)"),
+    ("endpoints", "function", "VARCHAR(40)"),
+    ("endpoints", "analysis", "JSON NOT NULL DEFAULT '{}'"),
+    ("findings", "classification", "VARCHAR(30)"),
+    ("findings", "fp_warnings", "JSON NOT NULL DEFAULT '[]'"),
+    ("findings", "evidence_refs", "JSON NOT NULL DEFAULT '[]'"),
+    ("findings", "analysis_run_id", "INTEGER"),
 ]
+
+# One-time data changes, applied when the stored schema version is below the key.
+# They only rename status values; no row is deleted.
+_DATA_MIGRATIONS: dict[int, list[str]] = {
+    6: [
+        "UPDATE findings SET status = 'submitted' WHERE status = 'reported'",
+        "UPDATE reports SET status = 'approved' WHERE status = 'ready'",
+        "UPDATE assets SET verification_status = 'verified' WHERE is_live = TRUE",
+        "UPDATE assets SET verification_status = 'unreachable' WHERE is_live = FALSE",
+    ],
+    # Fill the new classification columns from data that already exists. Nothing is deleted.
+    7: [
+        "UPDATE assets SET scope_status = 'in_scope' WHERE scope_status IS NULL AND in_scope = TRUE",
+        "UPDATE assets SET scope_status = 'out_of_scope' WHERE scope_status IS NULL AND in_scope = FALSE "
+        "AND scope_reason LIKE '%out-of-scope rule%'",
+        "UPDATE assets SET scope_status = 'invalid' WHERE scope_status IS NULL AND in_scope = FALSE "
+        "AND scope_reason LIKE 'invalid target%'",
+        "UPDATE assets SET scope_status = 'unknown' WHERE scope_status IS NULL",
+        "UPDATE findings SET classification = 'false_positive' WHERE classification IS NULL "
+        "AND status = 'false_positive'",
+        "UPDATE findings SET classification = 'hypothesis' WHERE classification IS NULL AND source = 'ai_hypothesis'",
+        "UPDATE findings SET classification = 'potential' WHERE classification IS NULL AND status = 'potential'",
+        "UPDATE findings SET classification = 'needs_review' WHERE classification IS NULL",
+    ],
+}
 
 # (index name, table, column) - names match what SQLAlchemy's index=True creates.
 _ADDED_INDEXES: list[tuple[str, str, str]] = [
     ("ix_findings_fingerprint", "findings", "fingerprint"),
+    ("ix_assets_scope_status", "assets", "scope_status"),
+    ("ix_findings_classification", "findings", "classification"),
+    ("ix_findings_analysis_run_id", "findings", "analysis_run_id"),
 ]
 
 
@@ -75,6 +118,14 @@ def upgrade(engine: Engine) -> list[str]:
                 applied.append(f"index {name}")
         if "app_settings" in tables:
             row = conn.execute(text("SELECT value FROM app_settings WHERE key = 'schema_version'")).first()
+            current = int(row[0]) if row and str(row[0]).isdigit() else 0
+            for version, statements in sorted(_DATA_MIGRATIONS.items()):
+                if current < version:
+                    for statement in statements:
+                        table = statement.split()[1]
+                        if table in tables:
+                            conn.execute(text(statement))
+                    applied.append(f"data v{version}")
             if row is None:
                 conn.execute(
                     text("INSERT INTO app_settings (key, value, updated_at) VALUES ('schema_version', :v, CURRENT_TIMESTAMP)"),

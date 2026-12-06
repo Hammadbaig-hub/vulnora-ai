@@ -23,11 +23,12 @@ import httpx
 from sqlalchemy import select
 
 from database import audit
-from database.enums import AuditDecision, ScanStatus, TargetType
+from database.enums import AssetVerification, AuditDecision, ScanStatus, TargetType
 from database.models import Asset, Endpoint, Program, Scan
 from database.session import Database
 from integrations import ADAPTERS, ToolError
 from reconnaissance.fingerprint import categorize_url, strip_fragment
+from reconnaissance.inventory import record_changes
 from reconnaissance.prober import BudgetExceeded, HostProber, HostResult, RequestBudget, ScanStopped
 from reconnaissance.sources import DEFAULT_SOURCES, USER_AGENT
 from scope_manager.enforcer import ScopeEnforcer, ScopeViolation, load_rules
@@ -117,6 +118,9 @@ class ReconEngine:
 
         if self.enforcer.is_stopped():
             self._finish(scan_id, ScanStatus.STOPPED, "Emergency stop is active; nothing was sent.")
+            return
+        if not self.enforcer.network_enabled():
+            self._finish(scan_id, ScanStatus.STOPPED, "Network features are disabled; nothing was sent.")
             return
 
         errors: list[str] = []
@@ -286,17 +290,21 @@ class ReconEngine:
                 if asset is None:
                     db.add(
                         Asset(
+                            history=[{"at": _now().isoformat(), "source": source[:50],
+                                      "changes": {"created": [None, source]}}],
                             program_id=program_id,
                             host=host,
                             asset_type="ip" if host.replace(".", "").isdigit() or ":" in host else "web",
                             source=source,
                             in_scope=decision.allowed,
                             scope_reason=decision.reason,
+                            scope_status=decision.scope_status,
                         )
                     )
                 else:
                     asset.in_scope = decision.allowed
                     asset.scope_reason = decision.reason
+                    asset.scope_status = decision.scope_status
         return in_scope
 
     def _store_endpoints(self, program_id: int, items: list[tuple[str, str, object]], rules: list[Rule],
@@ -345,13 +353,18 @@ class ReconEngine:
         with self.database.session() as db:
             asset = db.scalar(select(Asset).where(Asset.program_id == program_id, Asset.host == result.host))
             if asset is not None:
-                asset.is_live = result.live
-                asset.url = result.base_url
-                asset.http_status = result.status
-                asset.title = result.title
-                asset.web_server = result.web_server
-                asset.technologies = result.technologies
+                changes = {}
+                for key, new in (("is_live", result.live), ("url", result.base_url), ("http_status", result.status),
+                                 ("title", result.title), ("web_server", result.web_server),
+                                 ("technologies", result.technologies)):
+                    old = getattr(asset, key)
+                    if old != new:
+                        changes[key] = [old, new]
+                    setattr(asset, key, new)
+                asset.verification_status = (AssetVerification.VERIFIED if result.live
+                                             else AssetVerification.UNREACHABLE)
                 asset.last_checked_at = _now()
+                record_changes(asset, changes, "recon")
         self._store_endpoints(program_id, [(e.url, e.source, e) for e in result.endpoints], rules)
         if result.new_hosts:
             self._store_hosts(program_id, {h: {"link"} for h in result.new_hosts}, rules)

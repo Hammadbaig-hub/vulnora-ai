@@ -2,7 +2,17 @@ import { Link } from "react-router";
 import { api } from "../api/client";
 import { CATEGORY_NAMES, PLATFORM_LABELS, SEVERITIES } from "../api/labels";
 import { useAsync } from "../api/useAsync";
-import { Card, DecisionBadge, ErrorBox, PageTitle, SeverityBadge, StatCard, StatusBadge } from "../components/ui";
+import {
+  Card,
+  DecisionBadge,
+  ErrorBox,
+  Loading,
+  PageTitle,
+  ProgressBar,
+  SeverityBadge,
+  StatCard,
+  StatusBadge,
+} from "../components/ui";
 
 const SEVERITY_BAR: Record<string, string> = {
   critical: "bg-danger",
@@ -26,26 +36,55 @@ export default function Dashboard() {
     <>
       <PageTitle title="Dashboard" subtitle="Live numbers from the local database." />
       {dash.error && <ErrorBox message={dash.error} />}
+      {dash.loading && !d && <Loading />}
       {d?.emergency_stop && (
         <div className="border-danger bg-danger/10 text-danger mb-4 rounded-md border px-4 py-3 text-sm font-semibold">
           Emergency stop is active: all testing traffic is blocked.
         </div>
       )}
 
+      {d?.latest_analysis && (
+        <Card className="mb-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+            <span className="text-white">
+              Latest analysis #{d.latest_analysis.id} · <span className="font-mono">{d.latest_analysis.status}</span>{" "}
+              · modules {d.latest_analysis.modules_completed}/{d.latest_analysis.modules_total}
+            </span>
+            <Link to="/analysis" className="text-accent text-xs hover:underline">
+              Open analysis
+            </Link>
+          </div>
+          <div className="mt-2">
+            <ProgressBar value={d.latest_analysis.progress} />
+          </div>
+          {d.latest_analysis.summary && <p className="mt-2 text-xs text-slate-400">{d.latest_analysis.summary}</p>}
+        </Card>
+      )}
+
       {s && d && (
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <StatCard label="Programs" value={s.programs} />
+          <StatCard label="Programs (active)" value={`${s.programs} (${s.active_programs})`} />
           <StatCard label="In-scope assets" value={s.in_scope_assets} tone="good" />
+          <StatCard label="Imported assets" value={s.imported_assets} />
           <StatCard label="Live in-scope hosts" value={s.live_assets} tone="good" />
           <StatCard label="Endpoints mapped" value={s.endpoints_total} />
           <StatCard label="Findings" value={s.findings_total} />
-          <StatCard label="Confirmed" value={s.findings_confirmed} tone="bad" />
+          <StatCard label="New / needs review" value={`${s.findings_new} / ${s.findings_needs_review}`} />
           <StatCard label="Potential" value={s.findings_potential} tone="warn" />
+          <StatCard label="Confirmed (human)" value={s.findings_confirmed} tone="bad" />
           <StatCard label="False positives" value={s.findings_false_positive} />
           <StatCard label="Out-of-scope assets" value={s.out_of_scope_assets} tone="bad" />
           <StatCard label="Blocked requests" value={s.out_of_scope_blocked} tone="bad" />
           <StatCard label="Scans (active)" value={`${s.scans_total} (${d.active_scans})`} />
           <StatCard label="Reports" value={s.reports_total} />
+          <StatCard label="Unknown assets (rejected)" value={s.unknown_assets ?? 0} tone="warn" />
+          <StatCard label="Total URLs" value={s.total_urls ?? 0} />
+          <StatCard label="Classified endpoints" value={s.classified_endpoints ?? 0} />
+          <StatCard label="Analysis runs" value={s.analysis_runs ?? 0} />
+          <StatCard label="Verified in local lab" value={s.findings_verified_lab ?? 0} tone="bad" />
+          <StatCard label="Review required" value={s.findings_review_required ?? 0} tone="warn" />
+          <StatCard label="Hypotheses" value={s.findings_hypothesis ?? 0} />
+          <StatCard label="Informational" value={s.findings_informational ?? 0} />
         </div>
       )}
 
@@ -182,6 +221,29 @@ export default function Dashboard() {
             </ul>
           </Card>
         </div>
+      )}
+
+      {d && (
+        <Card className="mt-6">
+          <div className="mb-3 flex items-center gap-3">
+            <h2 className="text-sm font-semibold text-white">Recent scope decisions</h2>
+            <span className={`text-xs ${d.network_features ? "text-warn" : "text-slate-500"}`}>
+              network features {d.network_features ? "enabled" : "disabled"}
+            </span>
+          </div>
+          {d.recent_scope_decisions.length === 0 && <p className="text-sm text-slate-500">No scope decisions yet.</p>}
+          <ul className="divide-ink-700 divide-y">
+            {d.recent_scope_decisions.map((e) => (
+              <li key={e.id} className="flex flex-wrap items-center gap-3 py-2 text-sm">
+                <DecisionBadge decision={e.decision} />
+                <span className="font-mono text-xs text-slate-400">{e.action === "scope.test" ? "manual test" : e.actor}</span>
+                <span className="max-w-[50%] truncate font-mono text-xs text-slate-200">{e.target}</span>
+                <span className="truncate text-xs text-slate-500">{String(e.details.reason ?? "")}</span>
+                <span className="ml-auto text-xs text-slate-500">{new Date(e.timestamp).toLocaleString()}</span>
+              </li>
+            ))}
+          </ul>
+        </Card>
       )}
 
       <div className="mt-6 grid gap-6 lg:grid-cols-2">

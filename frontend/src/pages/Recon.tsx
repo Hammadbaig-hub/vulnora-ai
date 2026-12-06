@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router";
-import { api, type Asset, type EndpointPage, type Program, type ReconOptions, type Scan } from "../api/client";
+import { api, type EndpointPage, type Program, type ReconOptions, type Scan } from "../api/client";
+import AssetInventory from "../components/AssetInventory";
 import ControlledTesting from "../components/ControlledTesting";
 import { useAsync } from "../api/useAsync";
-import { Card, ErrorBox, PageTitle } from "../components/ui";
+import { Button, Card, ErrorBox, PageTitle } from "../components/ui";
 
 const input =
   "rounded-md border border-ink-600 bg-ink-800 px-3 py-2 text-sm text-slate-100 outline-none focus:border-accent";
@@ -41,7 +42,7 @@ export default function Recon() {
     <>
       <PageTitle
         title="Reconnaissance"
-        subtitle="Passive discovery first; active, read-only checks and controlled safe tests only on in-scope hosts, rate-limited and audited."
+        subtitle="Asset inventory from approved data, plus optional (off by default) passive discovery, read-only probing and safe checks on in-scope hosts — rate-limited and audited."
       />
       {programs.error && <ErrorBox message={programs.error} />}
       {programs.data?.length === 0 && (
@@ -81,6 +82,9 @@ export default function Recon() {
 function ProgramRecon({ program }: { program: Program }) {
   const scans = useAsync(() => api.listScans(program.id, 10, "recon"));
   const assets = useAsync(() => api.listAssets(program.id));
+  const scopeStatus = useAsync(api.scopeStatus);
+  const [inventoryVersion, setInventoryVersion] = useState(0);
+  const network = scopeStatus.data?.network_features ?? false;
   const latest = scans.data?.[0];
   const running = latest?.status === "running" || latest?.status === "pending";
 
@@ -104,8 +108,9 @@ function ProgramRecon({ program }: { program: Program }) {
 
   return (
     <div className="space-y-6">
+      <NetworkPanel enabled={network} loaded={!!scopeStatus.data} onChanged={scopeStatus.reload} />
       <div className="grid gap-6 xl:grid-cols-[380px_1fr]">
-        <StartScan program={program} running={running} onStarted={scans.reload} />
+        <StartScan program={program} running={running} onStarted={scans.reload} network={network} />
         <Card>
           <h2 className="mb-3 text-sm font-semibold text-white">Scan history</h2>
           {scans.error && <ErrorBox message={scans.error} />}
@@ -115,14 +120,71 @@ function ProgramRecon({ program }: { program: Program }) {
           </div>
         </Card>
       </div>
-      <ControlledTesting program={program} reconRunning={running} />
-      <AssetTable assets={assets.data} error={assets.error} />
-      <EndpointBrowser programId={program.id} refreshKey={latest ? `${latest.id}-${latest.status}` : ""} />
+      <ControlledTesting program={program} reconRunning={running} network={network} />
+      <AssetInventory
+        programId={program.id}
+        assets={assets.data}
+        loading={assets.loading}
+        error={assets.error}
+        onChanged={() => {
+          assets.reload();
+          setInventoryVersion((v) => v + 1);
+        }}
+      />
+      <EndpointBrowser programId={program.id} refreshKey={`${latest ? `${latest.id}-${latest.status}` : ""}-${inventoryVersion}`} />
     </div>
   );
 }
 
-function StartScan({ program, running, onStarted }: { program: Program; running: boolean; onStarted: () => void }) {
+function NetworkPanel({ enabled, loaded, onChanged }: { enabled: boolean; loaded: boolean; onChanged: () => void }) {
+  const [error, setError] = useState<string | null>(null);
+  if (!loaded) return null;
+
+  async function toggle() {
+    const msg = enabled
+      ? "Disable network features? Recon, safe checks and re-checks will be blocked for every program."
+      : "Enable network features?\n\nRecon, safe checks and re-checks will be able to send read-only requests to IN-SCOPE " +
+        "targets of active programs. Only do this for programs whose policy authorizes testing, or for your local lab.";
+    if (!window.confirm(msg)) return;
+    setError(null);
+    try {
+      await api.setNetworkFeatures(!enabled, "toggled on the Reconnaissance page");
+      onChanged();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  return (
+    <Card className={enabled ? "border-warn/40" : ""}>
+      <div className="flex flex-wrap items-center gap-3">
+        <span className={`h-2 w-2 rounded-full ${enabled ? "bg-warn" : "bg-slate-500"}`} />
+        <span className="text-sm text-white">Network features {enabled ? "ENABLED" : "disabled"}</span>
+        <span className="text-xs text-slate-500">
+          {enabled
+            ? "Recon and safe checks may contact in-scope targets (scope, rate limits and the emergency stop still apply)."
+            : "Off by default: nothing is sent to any target. You can still import approved asset data below."}
+        </span>
+        <Button tone={enabled ? "danger" : "secondary"} onClick={toggle} className="ml-auto">
+          {enabled ? "Disable" : "Enable network features"}
+        </Button>
+      </div>
+      {error && <div className="mt-2"><ErrorBox message={error} /></div>}
+    </Card>
+  );
+}
+
+function StartScan({
+  program,
+  running,
+  onStarted,
+  network,
+}: {
+  program: Program;
+  running: boolean;
+  onStarted: () => void;
+  network: boolean;
+}) {
   const [options, setOptions] = useState<ReconOptions>(DEFAULT_OPTIONS);
   const [error, setError] = useState<string | null>(null);
   const tools = useAsync(api.integrations);
@@ -198,10 +260,10 @@ function StartScan({ program, running, onStarted }: { program: Program; running:
         {error && <ErrorBox message={error} />}
         <button
           onClick={start}
-          disabled={running}
+          disabled={running || !network}
           className="bg-accent text-ink-950 w-full rounded-md px-3 py-2 text-sm font-semibold disabled:opacity-50"
         >
-          {running ? "Scan running…" : "Start recon"}
+          {running ? "Scan running…" : network ? "Start recon" : "Network features are disabled"}
         </button>
       </div>
     </Card>
@@ -270,85 +332,6 @@ function ScanRow({ scan, onStop }: { scan: Scan; onStop: () => void }) {
         </details>
       )}
     </div>
-  );
-}
-
-function AssetTable({ assets, error }: { assets: Asset[] | null; error: string | null }) {
-  const [showOut, setShowOut] = useState(false);
-  const rows = (assets ?? []).filter((a) => showOut || a.in_scope);
-  const outCount = (assets ?? []).filter((a) => !a.in_scope).length;
-
-  return (
-    <Card className="overflow-x-auto">
-      <div className="mb-3 flex flex-wrap items-center gap-3">
-        <h2 className="text-sm font-semibold text-white">Assets ({assets?.length ?? 0})</h2>
-        <label className="ml-auto flex items-center gap-2 text-xs text-slate-400">
-          <input type="checkbox" checked={showOut} onChange={(e) => setShowOut(e.target.checked)} />
-          Show out-of-scope ({outCount}) — recorded only, never contacted
-        </label>
-      </div>
-      {error && <ErrorBox message={error} />}
-      {rows.length === 0 && <p className="text-sm text-slate-500">No assets yet. Run a recon scan.</p>}
-      {rows.length > 0 && (
-        <table className="w-full text-left text-sm">
-          <thead className="text-xs text-slate-500 uppercase">
-            <tr>
-              <th className="pb-2">Host</th>
-              <th className="pb-2">Scope</th>
-              <th className="pb-2">Live</th>
-              <th className="pb-2">Title</th>
-              <th className="pb-2">Technologies</th>
-              <th className="pb-2">Source</th>
-            </tr>
-          </thead>
-          <tbody className="divide-ink-700 divide-y">
-            {rows.map((a) => (
-              <tr key={a.id} className={a.in_scope ? "" : "opacity-60"}>
-                <td className="py-2 font-mono text-xs break-all text-slate-100">
-                  {a.url ? (
-                    <a href={a.url} target="_blank" rel="noreferrer" className="hover:text-accent">
-                      {a.host}
-                    </a>
-                  ) : (
-                    a.host
-                  )}
-                </td>
-                <td className="py-2">
-                  <span
-                    title={a.scope_reason ?? ""}
-                    className={`rounded px-2 py-0.5 font-mono text-[11px] ${a.in_scope ? "bg-accent/15 text-accent" : "bg-danger/15 text-danger"}`}
-                  >
-                    {a.in_scope ? "in" : "out"}
-                  </span>
-                </td>
-                <td className="py-2 font-mono text-xs">
-                  {a.is_live === null ? (
-                    <span className="text-slate-600">—</span>
-                  ) : a.is_live ? (
-                    <span className="text-accent">{a.http_status}</span>
-                  ) : (
-                    <span className="text-slate-500">down</span>
-                  )}
-                </td>
-                <td className="max-w-56 truncate py-2 text-slate-300" title={a.title ?? ""}>
-                  {a.title ?? ""}
-                </td>
-                <td className="py-2">
-                  <div className="flex flex-wrap gap-1">
-                    {a.technologies.map((t) => (
-                      <span key={t} className="bg-ink-700 rounded px-1.5 py-0.5 text-[11px] text-slate-300">
-                        {t}
-                      </span>
-                    ))}
-                  </div>
-                </td>
-                <td className="py-2 text-xs text-slate-500">{a.source}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-    </Card>
   );
 }
 

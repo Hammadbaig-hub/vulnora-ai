@@ -4,7 +4,7 @@ import re
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, HttpUrl, field_validator
+from pydantic import AfterValidator, AliasChoices, BaseModel, ConfigDict, Field, HttpUrl, field_validator
 
 from database.enums import (
     AuditDecision,
@@ -50,6 +50,7 @@ class ProgramCreate(BaseModel):
     # Hard upper bound of 20 rps: this tool is not a load generator.
     max_requests_per_second: float = Field(default=2.0, gt=0, le=20)
     platform_handle: str | None = Field(default=None, pattern=_HANDLE)
+    description: str | None = Field(default=None, max_length=10_000)
 
 
 class ProgramOut(BaseModel):
@@ -64,6 +65,8 @@ class ProgramOut(BaseModel):
     allowed_methods: list[str]
     extra_headers: dict[str, str] = {}
     platform_handle: str | None = None
+    description: str | None = None
+    archived: bool = False
     is_active: bool
     created_at: UTCDatetime
 
@@ -80,6 +83,7 @@ class ProgramUpdate(BaseModel):
     platform: Platform | None = None
     program_url: HttpUrl | None = None
     platform_handle: str | None = Field(default=None, pattern=_HANDLE)
+    description: str | None = Field(default=None, max_length=10_000)
     policy_notes: str | None = Field(default=None, max_length=50_000)
     max_requests_per_second: float | None = Field(default=None, gt=0, le=20)
     allowed_methods: list[Literal["GET", "HEAD", "OPTIONS", "POST"]] | None = Field(default=None, min_length=1)
@@ -118,6 +122,12 @@ class AuditLogOut(BaseModel):
 
 class StatsOut(BaseModel):
     programs: int
+    active_programs: int = 0
+    archived_programs: int = 0
+    imported_assets: int = 0
+    findings_new: int = 0
+    findings_needs_review: int = 0
+    findings_submitted: int = 0
     total_assets: int
     in_scope_assets: int
     out_of_scope_assets: int
@@ -130,6 +140,16 @@ class StatsOut(BaseModel):
     findings_false_positive: int
     scans_total: int
     reports_total: int
+    # v7: scope registry + analysis
+    unknown_assets: int = 0
+    excluded_assets: int = 0
+    classified_endpoints: int = 0
+    total_urls: int = 0
+    analysis_runs: int = 0
+    findings_hypothesis: int = 0
+    findings_review_required: int = 0
+    findings_verified_lab: int = 0
+    findings_informational: int = 0
 
 
 # ----------------------------------------------------------------- Phase 2: scope
@@ -153,17 +173,48 @@ class ScopeRuleOut(BaseModel):
 
 
 class ScopeImportIn(BaseModel):
-    format: Literal["auto", "text", "hackerone_csv", "hackerone_json", "json"] = "auto"
+    format: Literal["auto", "text", "hackerone_csv", "hackerone_json", "json", "csv"] = "auto"
     content: str = Field(min_length=1, max_length=2_000_000)
     replace: bool = False  # True = delete existing rules first
+    dry_run: bool = False  # True = preview only, nothing is saved
+    source_name: str | None = Field(default=None, max_length=255)
+
+
+class ScopeRulePreview(BaseModel):
+    rule_type: RuleType
+    target_type: TargetType
+    value: str
+    notes: str | None
+    exists: bool
 
 
 class ScopeImportOut(BaseModel):
     format: str
+    dry_run: bool = False
+    import_id: int | None = None
     added: list[ScopeRuleOut]
+    preview: list[ScopeRulePreview] = []
     skipped_existing: int
     warnings: list[str]
     assets_reclassified: int
+
+
+class ScopeImportRecordOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    program_id: int
+    format: str
+    source_name: str | None
+    added: int
+    skipped: int
+    warnings: list[str]
+    replaced: bool
+    created_at: UTCDatetime
+
+
+class ScopeImportDetailOut(ScopeImportRecordOut):
+    raw_content: str
 
 
 class ScopeCheckIn(BaseModel):
@@ -184,8 +235,14 @@ class EmergencyStopIn(BaseModel):
     reason: str = Field(default="", max_length=500)
 
 
+class NetworkFeaturesIn(BaseModel):
+    enabled: bool
+    reason: str = Field(default="", max_length=500)
+
+
 class ScopeStatusOut(BaseModel):
     emergency_stop: bool
+    network_features: bool = False
     global_max_requests_per_second: float
     forbidden_methods: list[str]
 
@@ -234,6 +291,26 @@ class AssetOut(BaseModel):
     technologies: list[str]
     last_checked_at: UTCDatetime | None
     discovered_at: UTCDatetime
+    verification_status: str = "unverified"
+    updated_at: UTCDatetime | None = None
+    history: list = []
+
+
+class AssetImportIn(BaseModel):
+    format: Literal["auto", "text", "csv", "json"] = "auto"
+    content: str = Field(min_length=1, max_length=5_000_000)
+    source_label: str = Field(default="manual", min_length=1, max_length=40, pattern=r"^[A-Za-z0-9_.-]+$")
+
+
+class AssetImportOut(BaseModel):
+    format: str
+    assets_created: int
+    assets_updated: int
+    assets_unchanged: int
+    endpoints_created: int
+    in_scope: int
+    out_of_scope: int
+    errors: list[str]
 
 
 class EndpointOut(BaseModel):
@@ -298,6 +375,18 @@ class AITestOut(BaseModel):
     latency_ms: int
 
 
+class HypothesisReviewIn(BaseModel):
+    decision: Literal["accept", "reject"]
+    note: str = Field(default="", max_length=2000)
+
+
+class HypothesisReviewOut(BaseModel):
+    analysis_id: int
+    index: int
+    decision: str
+    finding_id: int | None
+
+
 class AIAnalysisOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -343,6 +432,10 @@ class DashboardOut(BaseModel):
     activity: list[dict]               # [{"date": "YYYY-MM-DD", "actions": n, "blocked": n}]
     programs: list[dict]               # per-program counts
     recent_findings: list["FindingOut"]
+    recent_scope_decisions: list[AuditLogOut] = []
+    network_features: bool = False
+    findings_by_classification: dict[str, int] = {}
+    latest_analysis: dict | None = None
 
 
 # ---------------------------------------------------------------- Findings
@@ -355,8 +448,19 @@ class FindingCreate(BaseModel):
     impact: str | None = Field(default=None, max_length=10_000)
     steps_to_reproduce: str | None = Field(default=None, max_length=20_000)
     remediation: str | None = Field(default=None, max_length=10_000)
+    references: str | None = Field(default=None, max_length=10_000)
     confidence: float = Field(default=0.3, ge=0, le=1)
     source: Literal["manual", "ai_hypothesis"] = "manual"
+
+
+class FindingImportIn(BaseModel):
+    format: Literal["json", "csv"] = "json"
+    content: str = Field(min_length=1, max_length=5_000_000)
+
+
+class FindingImportOut(BaseModel):
+    created: list[int]
+    errors: list[str]
 
 
 class FindingUpdate(BaseModel):
@@ -371,6 +475,7 @@ class FindingUpdate(BaseModel):
     impact: str | None = Field(default=None, max_length=10_000)
     steps_to_reproduce: str | None = Field(default=None, max_length=20_000)
     remediation: str | None = Field(default=None, max_length=10_000)
+    references: str | None = Field(default=None, max_length=10_000)
     fp_reasoning: str | None = Field(default=None, max_length=10_000)
     confidence: float | None = Field(default=None, ge=0, le=1)
     duplicate_of_id: int | None = None
@@ -392,6 +497,7 @@ class FindingOut(BaseModel):
     impact: str | None
     steps_to_reproduce: str | None
     remediation: str | None
+    references: str | None = Field(default=None, validation_alias=AliasChoices("reference_links", "references"))
     fp_reasoning: str | None
     cwe: str | None
     source: FindingSource
@@ -399,6 +505,13 @@ class FindingOut(BaseModel):
     duplicate_of_id: int | None
     details: dict = {}
     evidence_count: int = 0
+    scope_status: Literal["in_scope", "out_of_scope", "unknown"] = "unknown"
+    scope_reason: str | None = None
+    # v7: evidence classification and what the finding rests on
+    classification: str | None = None
+    fp_warnings: list[str] = []
+    evidence_refs: list[str] = []
+    analysis_run_id: int | None = None
     reviewed_at: UTCDatetime | None
     created_at: UTCDatetime
     updated_at: UTCDatetime

@@ -41,7 +41,7 @@ def upload(client, fid, data=PNG, ctype="image/png", name="shot.png"):
 # --------------------------------------------------------------------- findings
 def test_create_finding_scope_enforced(client, pid):
     f = make(client, pid)
-    assert f["status"] == "potential" and f["cwe"] == "CWE-639" and f["source"] == "manual"
+    assert f["status"] == "new" and f["cwe"] == "CWE-639" and f["source"] == "manual"
     assert f["evidence"] == [] and f["evidence_count"] == 0
     for bad in ("https://admin.acme.test/x", "https://other.test/", "javascript:alert(1)"):
         res = client.post(f"/api/programs/{pid}/findings", json={"title": "x y z", "category": "xss",
@@ -91,7 +91,8 @@ def test_confirm_requires_evidence(client, pid):
     assert res.status_code == 409 and "evidence" in res.json()["detail"]
     note(client, f["id"])
     assert client.patch(f"/api/findings/{f['id']}", json={"status": "confirmed"}).json()["status"] == "confirmed"
-    assert client.patch(f"/api/findings/{f['id']}", json={"status": "reported"}).json()["status"] == "reported"
+    assert client.patch(f"/api/findings/{f['id']}", json={"status": "submitted"}).json()["status"] == "submitted"
+    assert client.patch(f"/api/findings/{f['id']}", json={"status": "resolved"}).json()["status"] == "resolved"
 
 
 def test_duplicate_classification(client, pid):

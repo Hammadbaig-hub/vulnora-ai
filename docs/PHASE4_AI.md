@@ -18,9 +18,9 @@ instead, with a note explaining why. Nothing breaks.
 ## Install a free local model on Kali
 
 ```bash
-sudo apt install -y ollama
+curl -fsSL https://ollama.com/install.sh | sh
 ```
-Installs Ollama. If Kali has no package for it, use the official installer from ollama.com.
+Installs Ollama with its official Linux installer.
 
 ```bash
 ollama pull llama3.2:3b
@@ -82,3 +82,16 @@ bash scripts/test.sh
 ```
 All tests must pass (160 at the end of Phase 4). The AI tests use fake model
 servers, so no model is needed to run them.
+
+## Reviewing hypotheses
+
+Every hypothesis carries a **suggested severity** (never *critical*: only you decide that),
+**false-positive warnings** and **evidence references** (which recon/imported data it is
+based on). Hypotheses are only produced from **in-scope** data, and that data is redacted
+before any model sees it.
+
+Click **Accept as unverified finding** to create a finding with status *needs review*
+(confidence capped at 30 %) or **Reject**. Both decisions are recorded in the analysis and
+the audit log. Nothing is tested or confirmed automatically.
+
+API: `POST /api/ai/analyses/{id}/hypotheses/{index}/review` with `{"decision": "accept" | "reject"}`.

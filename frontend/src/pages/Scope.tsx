@@ -235,23 +235,45 @@ function AddRule({ programId, onDone }: { programId: number; onDone: () => void 
 
 function ImportBox({ programId, onDone }: { programId: number; onDone: () => void }) {
   const [content, setContent] = useState("");
+  const [sourceName, setSourceName] = useState("");
   const [format, setFormat] = useState<ImportFormat>("auto");
   const [replace, setReplace] = useState(false);
+  const [preview, setPreview] = useState<ScopeImportResult | null>(null);
   const [result, setResult] = useState<ScopeImportResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const history = useAsync(() => api.listScopeImports(programId), [programId, result?.import_id]);
+  const [raw, setRaw] = useState<{ id: number; text: string } | null>(null);
 
   async function onFile(file: File | undefined) {
-    if (file) setContent(await file.text());
+    if (file) {
+      setContent(await file.text());
+      setSourceName(file.name);
+      setPreview(null);
+    }
   }
 
-  async function onSubmit(e: FormEvent) {
+  async function runPreview(e: FormEvent) {
     e.preventDefault();
+    setBusy(true);
+    setError(null);
+    setResult(null);
+    try {
+      setPreview(await api.importScope(programId, content, format, replace, { dryRun: true }));
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function save() {
     if (replace && !window.confirm("Replace ALL existing rules for this program?")) return;
     setBusy(true);
     setError(null);
     try {
-      setResult(await api.importScope(programId, content, format, replace));
+      setResult(await api.importScope(programId, content, format, replace, { sourceName }));
+      setPreview(null);
       onDone();
     } catch (err) {
       setError((err as Error).message);
@@ -260,28 +282,44 @@ function ImportBox({ programId, onDone }: { programId: number; onDone: () => voi
     }
   }
 
+  const newRules = preview?.preview.filter((p) => !p.exists) ?? [];
+
   return (
     <Card>
       <h2 className="mb-1 text-sm font-semibold text-white">Import scope</h2>
       <p className="mb-3 text-xs text-slate-500">
-        Paste a HackerOne CSV / JSON, a JSON with in_scope / out_of_scope lists (Bugcrowd), or plain text with
-        "In scope:" / "Out of scope:" headings. Prefix a line with ! to exclude it.
+        Paste or load a HackerOne CSV / JSON, a Bugcrowd JSON (in_scope / out_of_scope lists), a CSV with target + scope
+        columns, or plain text with "In scope:" / "Out of scope:" headings (prefix ! to exclude). You always see a preview
+        before anything is saved; the original data is kept.
       </p>
-      <form onSubmit={onSubmit} className="space-y-2">
+      <form onSubmit={runPreview} className="space-y-2">
         <textarea
           className={`${input} h-40 font-mono text-xs`}
           placeholder={"In scope:\n*.example.com\napi.example.com\n\nOut of scope:\nblog.example.com\n!/logout"}
           value={content}
-          onChange={(e) => setContent(e.target.value)}
+          onChange={(e) => {
+            setContent(e.target.value);
+            setPreview(null);
+          }}
+          aria-label="Scope data"
           required
         />
         <div className="flex flex-wrap items-center gap-3">
-          <select className={`${input} w-44`} value={format} onChange={(e) => setFormat(e.target.value as ImportFormat)}>
+          <select
+            className={`${input} w-44`}
+            value={format}
+            onChange={(e) => {
+              setFormat(e.target.value as ImportFormat);
+              setPreview(null);
+            }}
+            aria-label="Scope format"
+          >
             <option value="auto">Auto-detect</option>
             <option value="text">Plain text</option>
             <option value="hackerone_csv">HackerOne CSV</option>
             <option value="hackerone_json">HackerOne JSON</option>
             <option value="json">JSON (Bugcrowd)</option>
+            <option value="csv">CSV (Bugcrowd / generic)</option>
           </select>
           <input
             type="file"
@@ -290,28 +328,109 @@ function ImportBox({ programId, onDone }: { programId: number; onDone: () => voi
             className="text-xs text-slate-400"
             onChange={(e) => onFile(e.target.files?.[0])}
           />
+          <input
+            className={`${input} w-48`}
+            placeholder="Source name (optional)"
+            value={sourceName}
+            onChange={(e) => setSourceName(e.target.value)}
+            aria-label="Source name"
+          />
           <label className="flex items-center gap-2 text-xs text-slate-400">
             <input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} />
             Replace existing rules
           </label>
-          <button disabled={busy} className={`${button} bg-accent text-ink-950 ml-auto`}>
-            {busy ? "Importing…" : "Import"}
+          <button disabled={busy} className={`${button} bg-ink-700 ml-auto text-slate-200`}>
+            {busy && !preview ? "Parsing…" : "Preview"}
           </button>
         </div>
       </form>
       {error && <div className="mt-3"><ErrorBox message={error} /></div>}
-      {result && (
-        <div className="mt-3 text-sm text-slate-300">
-          Detected <span className="font-mono">{result.format}</span>: added {result.added.length}, skipped{" "}
-          {result.skipped_existing} existing.
-          {result.warnings.length > 0 && (
+      {preview && (
+        <div className="mt-3 text-sm">
+          <p className="text-slate-300">
+            Detected <span className="font-mono">{preview.format}</span>: {preview.preview.length} rule(s), {newRules.length} new,{" "}
+            {preview.skipped_existing} already present.
+          </p>
+          {preview.warnings.length > 0 && (
             <ul className="text-warn mt-2 list-disc space-y-1 pl-5 text-xs">
-              {result.warnings.map((w, i) => (
+              {preview.warnings.map((w, i) => (
                 <li key={i}>{w}</li>
               ))}
             </ul>
           )}
+          {preview.preview.length > 0 && (
+            <table className="mt-2 w-full text-left text-xs">
+              <thead className="text-slate-500 uppercase">
+                <tr>
+                  <th className="pb-1">Scope</th>
+                  <th className="pb-1">Type</th>
+                  <th className="pb-1">Value</th>
+                  <th className="pb-1" />
+                </tr>
+              </thead>
+              <tbody className="divide-ink-700 divide-y font-mono">
+                {preview.preview.map((p, i) => (
+                  <tr key={i} className={p.exists ? "opacity-50" : ""}>
+                    <td className={`py-1 ${p.rule_type === "in_scope" ? "text-accent" : "text-danger"}`}>
+                      {p.rule_type === "in_scope" ? "in" : "out"}
+                    </td>
+                    <td className="py-1 text-slate-400">{p.target_type}</td>
+                    <td className="py-1 break-all text-slate-200">{p.value}</td>
+                    <td className="py-1 text-slate-500">{p.exists ? "exists" : "new"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          <div className="mt-3 flex gap-2">
+            <button
+              onClick={save}
+              disabled={busy || (preview.preview.length === 0 && !replace)}
+              className={`${button} bg-accent text-ink-950 disabled:opacity-50`}
+            >
+              {busy ? "Saving…" : `Save ${newRules.length} rule(s)`}
+            </button>
+            <button onClick={() => setPreview(null)} className={`${button} bg-ink-700 text-slate-300`}>
+              Cancel
+            </button>
+          </div>
         </div>
+      )}
+      {result && (
+        <div className="mt-3 text-sm text-slate-300">
+          Imported <span className="font-mono">{result.format}</span>: added {result.added.length}, skipped{" "}
+          {result.skipped_existing} existing, {result.assets_reclassified} asset(s) re-classified.
+        </div>
+      )}
+      {!!history.data?.length && (
+        <details className="mt-4 text-xs text-slate-400">
+          <summary className="cursor-pointer">Import history ({history.data.length})</summary>
+          <ul className="mt-2 space-y-1">
+            {history.data.map((h) => (
+              <li key={h.id} className="flex flex-wrap items-center gap-2">
+                <span className="font-mono">#{h.id}</span>
+                <span>{new Date(h.created_at).toLocaleString()}</span>
+                <span className="font-mono">{h.format}</span>
+                <span>{h.source_name ?? "pasted"}</span>
+                <span>
+                  +{h.added} / skipped {h.skipped}
+                  {h.replaced && " (replaced)"}
+                </span>
+                <button
+                  className="text-accent hover:underline"
+                  onClick={async () => {
+                    if (raw?.id === h.id) return setRaw(null);
+                    const full = await api.getScopeImport(programId, h.id);
+                    setRaw({ id: h.id, text: full.raw_content ?? "" });
+                  }}
+                >
+                  {raw?.id === h.id ? "hide original" : "view original"}
+                </button>
+              </li>
+            ))}
+          </ul>
+          {raw && <pre className="bg-ink-950 mt-2 max-h-60 overflow-auto rounded p-2 whitespace-pre-wrap">{raw.text}</pre>}
+        </details>
       )}
     </Card>
   );

@@ -35,6 +35,17 @@ class Settings(BaseSettings):
     # Safety: global ceiling for requests per second to a single target.
     default_requests_per_second: float = 2.0
 
+    # Network features (recon, safe checks, re-checks) are OFF until the researcher
+    # turns them on in the app (Reconnaissance page). This is only the default.
+    network_features_default: bool = False
+
+    # Scope-bypass protection: before any request, resolve the host and block it if it points at a
+    # private / loopback / link-local / metadata address that the scope does not list explicitly.
+    dns_guard: bool = True
+
+    # Log format: "text" (human readable) or "json" (one JSON object per line).
+    log_format: str = "text"
+
     # AI provider settings (used from Phase 4).
     ai_provider: str = "none"
     ai_base_url: str = "http://localhost:11434"

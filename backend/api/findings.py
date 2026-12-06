@@ -7,6 +7,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse
+from pydantic import ValidationError
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
@@ -20,6 +21,8 @@ from backend.schemas import (
     EvidenceVerifyOut,
     FindingCreate,
     FindingDetailOut,
+    FindingImportIn,
+    FindingImportOut,
     FindingOut,
     FindingPage,
     FindingUpdate,
@@ -28,19 +31,25 @@ from backend.schemas import (
     ReviewOut,
 )
 from database import audit
-from database.enums import EvidenceKind, FindingSource, FindingStatus
+from database.enums import FindingClassification, HUMAN_CONFIRMED, EvidenceKind, FindingSource, FindingStatus
 from database.models import Evidence, Finding, Program
 from database.session import Database
 from evidence_collector import store as evidence_store
 from evidence_collector.redaction import redact_text, redact_url
 from false_positive_analyzer.analyzer import fingerprint, review, similar_findings
+from false_positive_analyzer.importer import parse_finding_rows
 from scope_manager.enforcer import ScopeEnforcer, ScopeViolation, load_rules
 from scope_manager.rules import evaluate
 from vulnerability_analyzer.checks import CHECKS, CWE
 
 router = APIRouter(prefix="/api", tags=["findings"])
 
-NEEDS_EVIDENCE = {FindingStatus.CONFIRMED, FindingStatus.REPORTED}
+NEEDS_EVIDENCE = set(HUMAN_CONFIRMED)
+# Allowed previous statuses for the "late" workflow steps.
+REQUIRES_PREVIOUS = {
+    FindingStatus.SUBMITTED: {FindingStatus.CONFIRMED, FindingStatus.SUBMITTED, FindingStatus.RESOLVED},
+    FindingStatus.RESOLVED: {FindingStatus.CONFIRMED, FindingStatus.SUBMITTED, FindingStatus.RESOLVED},
+}
 SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 
 
@@ -71,9 +80,27 @@ def _evidence_counts(db: Session, ids: list[int]) -> dict[int, int]:
     return dict(rows)
 
 
-def to_out(finding: Finding, count: int | None = None) -> FindingOut:
+def _rules_for(db: Session, program_id: int, cache: dict) -> list | None:
+    if program_id not in cache:
+        try:
+            cache[program_id] = load_rules(db, program_id)
+        except ValueError:
+            cache[program_id] = None
+    return cache[program_id]
+
+
+def to_out(finding: Finding, count: int | None = None, db: Session | None = None,
+           rules_cache: dict | None = None) -> FindingOut:
     out = FindingOut.model_validate(finding)
     out.evidence_count = len(finding.evidence) if count is None else count
+    if db is not None and finding.affected_url:
+        rules = _rules_for(db, finding.program_id, rules_cache if rules_cache is not None else {})
+        if rules is None:
+            out.scope_status, out.scope_reason = "unknown", "a stored out-of-scope rule is invalid"
+        else:
+            decision = evaluate(finding.affected_url, rules)
+            out.scope_status = "in_scope" if decision.allowed else "out_of_scope"
+            out.scope_reason = decision.reason
     return out
 
 
@@ -97,6 +124,7 @@ def list_findings(
     severity: str | None = None,
     category: str | None = None,
     source: FindingSource | None = None,
+    classification: FindingClassification | None = None,
     search: str | None = Query(default=None, max_length=200),
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
@@ -113,6 +141,8 @@ def list_findings(
         query = query.where(Finding.category == category)
     if source is not None:
         query = query.where(Finding.source == source)
+    if classification is not None:
+        query = query.where(Finding.classification == classification)
     if search:
         like = f"%{search}%"
         query = query.where(or_(Finding.title.ilike(like), Finding.affected_url.ilike(like)))
@@ -120,7 +150,8 @@ def list_findings(
     severity_rank = case(SEVERITY_ORDER, value=Finding.severity, else_=99)
     rows = list(db.scalars(query.order_by(severity_rank, Finding.id.desc()).limit(limit).offset(offset)))
     counts = _evidence_counts(db, [f.id for f in rows])
-    return FindingPage(total=total, items=[to_out(f, counts.get(f.id, 0)) for f in rows])
+    cache: dict = {}
+    return FindingPage(total=total, items=[to_out(f, counts.get(f.id, 0), db, cache) for f in rows])
 
 
 @router.post("/programs/{program_id}/findings", response_model=FindingDetailOut, status_code=status.HTTP_201_CREATED)
@@ -132,13 +163,14 @@ def create_finding(program_id: int, payload: FindingCreate, db: Session = Depend
         title=redact_text(payload.title.strip(), 300),
         category=str(payload.category),
         severity=str(payload.severity),
-        status=FindingStatus.POTENTIAL,
+        status=FindingStatus.NEEDS_REVIEW if payload.source == "ai_hypothesis" else FindingStatus.NEW,
         confidence=min(payload.confidence, 0.3) if payload.source == "ai_hypothesis" else payload.confidence,
         affected_url=url,
         description=redact_text(payload.description),
         impact=redact_text(payload.impact),
         steps_to_reproduce=redact_text(payload.steps_to_reproduce),
         remediation=redact_text(payload.remediation),
+        reference_links=redact_text(payload.references),
         cwe=CWE.get(payload.category),
         source=payload.source,
         fingerprint=fingerprint(program_id, str(payload.category), url),
@@ -151,12 +183,52 @@ def create_finding(program_id: int, payload: FindingCreate, db: Session = Depend
     return get_finding(finding.id, db)
 
 
+@router.post("/programs/{program_id}/findings/import", response_model=FindingImportOut)
+def import_findings(program_id: int, payload: FindingImportIn, db: Session = Depends(get_db)) -> FindingImportOut:
+    """Import findings (JSON list or CSV). Each row is validated and scope-checked; all start as 'new'."""
+    _program_or_404(db, program_id)
+    rows, errors = parse_finding_rows(payload.content, payload.format)
+    created: list[int] = []
+    try:
+        rules = load_rules(db, program_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail="A stored out-of-scope rule is invalid; fix scope first") from exc
+    for line, row in rows:
+        try:
+            data = FindingCreate.model_validate({**row, "source": "manual"})
+        except ValidationError as exc:
+            errors.append(f"row {line}: " + "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}"
+                                                       for e in exc.errors())[:300])
+            continue
+        decision = evaluate(data.affected_url, rules)
+        if not decision.allowed:
+            errors.append(f"row {line}: affected URL not in scope ({decision.reason})")
+            continue
+        url = redact_url(data.affected_url)[:2000]
+        finding = Finding(
+            program_id=program_id, title=redact_text(data.title, 300), category=str(data.category),
+            severity=str(data.severity), status=FindingStatus.NEW, confidence=data.confidence, affected_url=url,
+            description=redact_text(data.description), impact=redact_text(data.impact),
+            steps_to_reproduce=redact_text(data.steps_to_reproduce), remediation=redact_text(data.remediation),
+            reference_links=redact_text(data.references), cwe=CWE.get(data.category), source=FindingSource.IMPORT,
+            fingerprint=fingerprint(program_id, str(data.category), url), details={"imported": True},
+        )
+        db.add(finding)
+        db.flush()
+        created.append(finding.id)
+    if not created:
+        raise HTTPException(status_code=422, detail="No finding imported: " + ("; ".join(errors[:5]) or "empty"))
+    audit.record(db, "findings.imported", actor="user", program_id=program_id,
+                 details={"created": len(created), "errors": len(errors), "format": payload.format})
+    return FindingImportOut(created=created, errors=errors[:200])
+
+
 @router.get("/findings/{finding_id}", response_model=FindingDetailOut)
 def get_finding(finding_id: int, db: Session = Depends(get_db)) -> FindingDetailOut:
     finding = finding_or_404(db, finding_id)
     evidence = sorted(finding.evidence, key=lambda e: e.id)
     out = FindingDetailOut(
-        **to_out(finding, len(evidence)).model_dump(),
+        **to_out(finding, len(evidence), db).model_dump(),
         evidence=[EvidenceOut.model_validate(e) for e in evidence],
         similar=[f.id for f in similar_findings(db, finding)],
     )
@@ -181,16 +253,27 @@ def update_finding(finding_id: int, payload: FindingUpdate, db: Session = Depend
         raise HTTPException(status_code=422, detail="Choose which finding this duplicates (duplicate_of_id)")
     if new_status in NEEDS_EVIDENCE and not finding.evidence:
         raise HTTPException(status_code=409, detail=f"Add evidence before marking a finding as {new_status}")
+    if new_status in REQUIRES_PREVIOUS and finding.status not in REQUIRES_PREVIOUS[new_status]:
+        raise HTTPException(status_code=409,
+                            detail=f"A finding must be confirmed by human review before it can be {new_status}")
     if new_status is not None:
         if new_status != FindingStatus.DUPLICATE:
             finding.duplicate_of_id = None
         finding.status = str(new_status)
+        # A human decision is final for the analysis engine, and keeps the classification consistent.
+        finding.details = {k: v for k, v in (finding.details or {}).items() if k != "analysis_fp"}
+        if new_status == FindingStatus.FALSE_POSITIVE:
+            finding.classification = FindingClassification.FALSE_POSITIVE
+        elif finding.classification == FindingClassification.FALSE_POSITIVE:
+            finding.classification = FindingClassification.NEEDS_REVIEW
 
     if changes.get("affected_url"):
         finding.affected_url = _require_in_scope(db, finding.program_id, changes["affected_url"])
     for field in ("title", "description", "impact", "steps_to_reproduce", "remediation", "fp_reasoning"):
         if field in changes:
             finding.__setattr__(field, redact_text(changes[field]) if changes[field] is not None else None)
+    if "references" in changes:
+        finding.reference_links = redact_text(changes["references"]) if changes["references"] else None
     if changes.get("category"):
         finding.category = str(changes["category"])
         finding.cwe = CWE.get(changes["category"])
@@ -342,7 +425,9 @@ def recheck_finding(
         program = db.get(Program, finding.program_id)
         if enforcer.is_stopped(db):
             raise HTTPException(status_code=409, detail="Emergency stop is active")
-        if not program.is_active:
+        if not enforcer.network_enabled(db):
+            raise HTTPException(status_code=409, detail="Network features are disabled; enable them first")
+        if program.archived or not program.is_active:
             raise HTTPException(status_code=409, detail="Program is inactive")
     try:
         info = request.app.state.check_engine.recheck(finding_id)

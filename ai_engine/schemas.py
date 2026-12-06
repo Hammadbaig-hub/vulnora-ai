@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from database.enums import Priority, VulnCategory
+from database.enums import Priority, Severity, VulnCategory
 
 
 class Hypothesis(BaseModel):
@@ -24,6 +24,10 @@ class Hypothesis(BaseModel):
     safe_checks: list[str] = Field(default_factory=list, max_length=6)
     priority: Priority = Priority.LOW
     confidence: float = Field(default=0.2, ge=0.0, le=1.0)
+    # Filled by the engine (a model may suggest a severity; it is capped at "high").
+    suggested_severity: Severity | None = None
+    fp_warnings: list[str] = Field(default_factory=list, max_length=6)
+    evidence_refs: list[str] = Field(default_factory=list, max_length=8)
 
 
 class AttackSurfaceAnalysis(BaseModel):

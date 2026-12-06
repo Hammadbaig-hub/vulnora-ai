@@ -3,7 +3,7 @@ import { Link } from "react-router";
 import { api, type Platform, type Program } from "../api/client";
 import { PLATFORM_LABELS, platformProgramUrl } from "../api/labels";
 import { useAsync } from "../api/useAsync";
-import { Button, Card, ErrorBox, PageTitle, inputClass } from "../components/ui";
+import { Button, Card, ErrorBox, Loading, PageTitle, inputClass } from "../components/ui";
 
 const HANDLE_HINT: Record<string, string> = {
   hackerone: "e.g. acme for hackerone.com/acme",
@@ -12,7 +12,9 @@ const HANDLE_HINT: Record<string, string> = {
 };
 
 export default function Programs() {
-  const programs = useAsync(api.listPrograms);
+  const [showArchived, setShowArchived] = useState(false);
+  const programs = useAsync(() => api.listPrograms(showArchived), [showArchived]);
+  const [description, setDescription] = useState("");
   const [name, setName] = useState("");
   const [platform, setPlatform] = useState<Platform>("hackerone");
   const [handle, setHandle] = useState("");
@@ -35,7 +37,9 @@ export default function Programs() {
         policy_notes: notes || undefined,
         max_requests_per_second: rps,
         platform_handle: handle || undefined,
+        description: description || undefined,
       });
+      setDescription("");
       setName("");
       setUrl("");
       setNotes("");
@@ -95,6 +99,10 @@ export default function Programs() {
               <input className={inputClass} type="url" value={url} onChange={(e) => setUrl(e.target.value)} />
             </label>
             <label className="block text-xs text-slate-400">
+              Description
+              <textarea className={`${inputClass} h-16`} value={description} onChange={(e) => setDescription(e.target.value)} />
+            </label>
+            <label className="block text-xs text-slate-400">
               Max requests / second
               <input
                 className={inputClass}
@@ -126,7 +134,12 @@ export default function Programs() {
         </Card>
 
         <div className="space-y-3">
+          <label className="flex items-center gap-2 text-xs text-slate-400">
+            <input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} />
+            Show archived programs
+          </label>
           {programs.error && <ErrorBox message={programs.error} />}
+          {programs.loading && !programs.data && <Loading />}
           {programs.data?.length === 0 && (
             <Card>
               <p className="text-sm text-slate-500">No programs yet.</p>
@@ -143,7 +156,24 @@ export default function Programs() {
                 }}
               />
             ) : (
-              <ProgramCard key={p.id} program={p} onEdit={() => setEditing(p.id)} onDelete={() => onDelete(p.id, p.name)} />
+              <ProgramCard
+                key={p.id}
+                program={p}
+                onEdit={() => setEditing(p.id)}
+                onDelete={() => onDelete(p.id, p.name)}
+                onArchive={async () => {
+                  const msg = p.archived
+                    ? `Unarchive "${p.name}"? It stays inactive until you activate it.`
+                    : `Archive "${p.name}"? It is hidden and all testing is blocked; its data is kept.`;
+                  if (!window.confirm(msg)) return;
+                  try {
+                    await (p.archived ? api.unarchiveProgram(p.id) : api.archiveProgram(p.id));
+                    programs.reload();
+                  } catch (err) {
+                    setFormError((err as Error).message);
+                  }
+                }}
+              />
             ),
           )}
         </div>
@@ -152,7 +182,17 @@ export default function Programs() {
   );
 }
 
-function ProgramCard({ program: p, onEdit, onDelete }: { program: Program; onEdit: () => void; onDelete: () => void }) {
+function ProgramCard({
+  program: p,
+  onEdit,
+  onDelete,
+  onArchive,
+}: {
+  program: Program;
+  onEdit: () => void;
+  onDelete: () => void;
+  onArchive: () => void;
+}) {
   const summary = useAsync(() => api.programSummary(p.id), [p.id]);
   const s = summary.data;
   return (
@@ -161,7 +201,8 @@ function ProgramCard({ program: p, onEdit, onDelete }: { program: Program; onEdi
         <h3 className="text-base font-semibold text-white">{p.name}</h3>
         <span className="bg-ink-700 rounded px-2 py-0.5 text-xs text-slate-300">{PLATFORM_LABELS[p.platform]}</span>
         {p.platform_handle && <span className="font-mono text-xs text-slate-500">@{p.platform_handle}</span>}
-        {!p.is_active && <span className="bg-warn/15 text-warn rounded px-2 py-0.5 text-xs">inactive</span>}
+        {p.archived && <span className="bg-ink-600 rounded px-2 py-0.5 text-xs text-slate-300">archived</span>}
+        {!p.is_active && !p.archived && <span className="bg-warn/15 text-warn rounded px-2 py-0.5 text-xs">inactive</span>}
         <span className="ml-auto font-mono text-xs text-slate-400">{p.max_requests_per_second} req/s</span>
       </div>
       {p.program_url && (
@@ -169,6 +210,7 @@ function ProgramCard({ program: p, onEdit, onDelete }: { program: Program; onEdi
           {p.program_url}
         </a>
       )}
+      {p.description && <p className="mt-2 text-sm whitespace-pre-wrap text-slate-300">{p.description}</p>}
       {s && (
         <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 font-mono text-xs text-slate-400">
           <span className={s.in_scope_rules ? "" : "text-danger"}>
@@ -195,6 +237,9 @@ function ProgramCard({ program: p, onEdit, onDelete }: { program: Program; onEdi
         <button onClick={onEdit} className="text-slate-300 hover:underline">
           Edit
         </button>
+        <button onClick={onArchive} className="text-slate-300 hover:underline">
+          {p.archived ? "Unarchive" : "Archive"}
+        </button>
         <button onClick={onDelete} className="text-danger ml-auto hover:underline">
           Delete
         </button>
@@ -211,6 +256,7 @@ function EditProgram({ program, onDone }: { program: Program; onDone: () => void
     program_url: program.program_url ?? "",
     max_requests_per_second: program.max_requests_per_second,
     policy_notes: program.policy_notes ?? "",
+    description: program.description ?? "",
     is_active: program.is_active,
   });
   const [error, setError] = useState<string | null>(null);
@@ -226,6 +272,7 @@ function EditProgram({ program, onDone }: { program: Program; onDone: () => void
         program_url: form.program_url || null,
         max_requests_per_second: form.max_requests_per_second,
         policy_notes: form.policy_notes || null,
+        description: form.description || null,
         is_active: form.is_active,
       });
       onDone();
@@ -272,6 +319,10 @@ function EditProgram({ program, onDone }: { program: Program; onDone: () => void
         <label className="flex items-center gap-2 text-sm text-slate-300">
           <input type="checkbox" checked={form.is_active} onChange={(e) => setForm({ ...form, is_active: e.target.checked })} />
           Active (inactive programs block all testing)
+        </label>
+        <label className="text-xs text-slate-400 md:col-span-2">
+          Description
+          <textarea className={`${inputClass} h-16`} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
         </label>
         <label className="text-xs text-slate-400 md:col-span-2">
           Policy notes

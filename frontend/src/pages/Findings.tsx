@@ -12,9 +12,9 @@ import {
   type ReviewResult,
   type Severity,
 } from "../api/client";
-import { CATEGORY_NAMES, FINDING_STATUSES, SEVERITIES, VERDICT_LABELS, formatBytes } from "../api/labels";
+import { CATEGORY_NAMES, FINDING_STATUSES, SEVERITIES, STATUS_LABELS, VERDICT_LABELS, formatBytes, CLASSIFICATIONS, CLASSIFICATION_HELP, CLASSIFICATION_LABELS } from "../api/labels";
 import { useAsync } from "../api/useAsync";
-import { Button, Card, ErrorBox, PageTitle, SeverityBadge, StatusBadge, inputClass } from "../components/ui";
+import { Button, Card, ErrorBox, Loading, PageTitle, ScopeBadge, SeverityBadge, StatusBadge, inputClass, ClassificationBadge } from "../components/ui";
 
 const MAX_UPLOAD = 8 * 1024 * 1024;
 
@@ -25,13 +25,16 @@ export default function Findings() {
   const programFilter = Number(params.get("program")) || undefined;
   const [status, setStatus] = useState("");
   const [severity, setSeverity] = useState("");
+  const [classification, setClassification] = useState(params.get("classification") ?? "");
   const [search, setSearch] = useState("");
   const [creating, setCreating] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [refresh, setRefresh] = useState(0);
 
   const list = useAsync(
-    () => api.listFindings({ program_id: programFilter, status, severity, search: search.trim(), limit: 200 }),
-    [programFilter, status, severity, search, refresh],
+    () =>
+      api.listFindings({ program_id: programFilter, status, severity, classification, search: search.trim(), limit: 200 }),
+    [programFilter, status, severity, classification, search, refresh],
   );
 
   function select(id: number | null) {
@@ -73,7 +76,7 @@ export default function Findings() {
             <option value="">Any</option>
             {FINDING_STATUSES.map((s) => (
               <option key={s} value={s}>
-                {s.replace("_", " ")}
+                {STATUS_LABELS[s]}
               </option>
             ))}
           </select>
@@ -90,6 +93,22 @@ export default function Findings() {
           </select>
         </label>
         <label className="text-xs text-slate-400">
+          Evidence
+          <select
+            aria-label="Classification"
+            className={inputClass}
+            value={classification}
+            onChange={(e) => setClassification(e.target.value)}
+          >
+            <option value="">Any</option>
+            {CLASSIFICATIONS.map((c) => (
+              <option key={c} value={c}>
+                {CLASSIFICATION_LABELS[c]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="text-xs text-slate-400">
           Search
           <input
             className={inputClass}
@@ -101,6 +120,9 @@ export default function Findings() {
         <Button onClick={() => setCreating((v) => !v)} disabled={!programs.data?.length}>
           {creating ? "Close" : "New finding"}
         </Button>
+        <Button tone="secondary" onClick={() => setImporting((v) => !v)} disabled={!programs.data?.length}>
+          {importing ? "Close import" : "Import findings"}
+        </Button>
       </div>
 
       {programs.data?.length === 0 && (
@@ -109,6 +131,13 @@ export default function Findings() {
             Add a <Link to="/programs" className="text-accent hover:underline">program</Link> and its scope first.
           </p>
         </Card>
+      )}
+      {importing && programs.data && (
+        <ImportFindings
+          programs={programs.data}
+          defaultProgram={programFilter}
+          onDone={() => setRefresh((n) => n + 1)}
+        />
       )}
       {creating && programs.data && (
         <NewFinding
@@ -125,6 +154,7 @@ export default function Findings() {
       <div className="grid gap-6 xl:grid-cols-[minmax(320px,420px)_1fr]">
         <Card className="max-h-[75vh] overflow-y-auto p-0">
           {list.error && <ErrorBox message={list.error} />}
+          {list.loading && !list.data && <div className="p-4"><Loading /></div>}
           {list.data && (
             <div className="border-ink-700 border-b px-4 py-2 text-xs text-slate-500">{list.data.total} finding(s)</div>
           )}
@@ -173,6 +203,8 @@ function FindingRow({ f, active, onClick }: { f: Finding; active: boolean; onCli
         <div className="flex flex-wrap items-center gap-2">
           <SeverityBadge severity={f.severity} />
           <StatusBadge status={f.status} />
+          <ClassificationBadge value={f.classification} />
+          {f.scope_status === "out_of_scope" && <ScopeBadge status={f.scope_status} reason={f.scope_reason} />}
           <span className="ml-auto font-mono text-[11px] text-slate-500">
             #{f.id} · {Math.round(f.confidence * 100)}%
           </span>
@@ -184,6 +216,101 @@ function FindingRow({ f, active, onClick }: { f: Finding; active: boolean; onCli
         </div>
       </button>
     </li>
+  );
+}
+
+function ImportFindings({
+  programs,
+  defaultProgram,
+  onDone,
+}: {
+  programs: Program[];
+  defaultProgram?: number;
+  onDone: () => void;
+}) {
+  const [programId, setProgramId] = useState(defaultProgram ?? programs[0]?.id);
+  const [format, setFormat] = useState<"json" | "csv">("json");
+  const [content, setContent] = useState("");
+  const [result, setResult] = useState<{ created: number[]; errors: string[] } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    setResult(null);
+    try {
+      setResult(await api.importFindings(programId!, format, content));
+      onDone();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Card className="mb-6">
+      <h2 className="mb-1 text-sm font-semibold text-white">Import findings</h2>
+      <p className="mb-3 text-xs text-slate-500">
+        JSON list (or {"{"}"findings": [...]{"}"}) or CSV with columns title, category, severity, affected_url, description,
+        steps_to_reproduce, impact, remediation, references. Every row is validated and scope-checked; imported findings
+        start as “New”.
+      </p>
+      <form onSubmit={submit} className="space-y-2">
+        <div className="flex flex-wrap gap-3">
+          <select className={`${inputClass} w-auto`} value={programId} onChange={(e) => setProgramId(Number(e.target.value))} aria-label="Import program">
+            {programs.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+          <select className={`${inputClass} w-auto`} value={format} onChange={(e) => setFormat(e.target.value as "json" | "csv")} aria-label="Import format">
+            <option value="json">JSON</option>
+            <option value="csv">CSV</option>
+          </select>
+          <input
+            type="file"
+            accept=".json,.csv"
+            className="text-xs text-slate-300"
+            aria-label="Findings file"
+            onChange={async (e) => {
+              const file = e.target.files?.[0];
+              if (file) {
+                setContent(await file.text());
+                if (file.name.endsWith(".csv")) setFormat("csv");
+              }
+            }}
+          />
+        </div>
+        <textarea
+          className={`${inputClass} h-28 font-mono text-xs`}
+          value={content}
+          onChange={(e) => setContent(e.target.value)}
+          placeholder='[{"title": "IDOR on orders", "category": "idor", "severity": "high", "affected_url": "https://app.example.com/orders/1"}]'
+          aria-label="Findings data"
+          required
+        />
+        {error && <ErrorBox message={error} />}
+        {result && (
+          <div className="text-sm text-slate-300">
+            Imported {result.created.length} finding(s).
+            {result.errors.length > 0 && (
+              <ul className="text-warn mt-1 list-disc pl-5 text-xs">
+                {result.errors.map((er, i) => (
+                  <li key={i}>{er}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+        <Button type="submit" disabled={busy}>
+          {busy ? "Importing…" : "Import"}
+        </Button>
+      </form>
+    </Card>
   );
 }
 
@@ -205,6 +332,7 @@ function NewFinding({
     description: "",
     steps_to_reproduce: "",
     impact: "",
+    references: "",
   });
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -278,6 +406,10 @@ function NewFinding({
           Impact
           <textarea className={`${inputClass} h-24`} value={form.impact} onChange={set("impact")} />
         </label>
+        <label className="text-xs text-slate-400 md:col-span-2">
+          References (one per line)
+          <textarea className={`${inputClass} h-16`} value={form.references} onChange={set("references")} />
+        </label>
         {error && (
           <div className="md:col-span-2">
             <ErrorBox message={error} />
@@ -334,7 +466,7 @@ function FindingView({
     run(status, () => api.updateFinding(id, { status, ...extra }));
 
   if (finding.error) return <ErrorBox message={finding.error} />;
-  if (!f) return <Card><p className="text-sm text-slate-500">Loading…</p></Card>;
+  if (!f) return <Card><Loading /></Card>;
   const storedReview = review ?? (f.details.review ? { ...f.details.review, notes: f.details.review.notes ?? [] } : null);
 
   return (
@@ -343,6 +475,8 @@ function FindingView({
         <div className="flex flex-wrap items-center gap-2">
           <SeverityBadge severity={f.severity} />
           <StatusBadge status={f.status} />
+          <ClassificationBadge value={f.classification} />
+          <ScopeBadge status={f.scope_status} reason={f.scope_reason} />
           <span className="text-xs text-slate-400">{CATEGORY_NAMES[f.category] ?? f.category}</span>
           {f.cwe && <span className="font-mono text-xs text-slate-500">{f.cwe}</span>}
           <span className="ml-auto font-mono text-xs text-slate-500" title="Confidence that this is a real, valid issue">
@@ -351,6 +485,21 @@ function FindingView({
         </div>
         <h2 className="mt-2 text-lg font-semibold text-white">{f.title}</h2>
         <p className="mt-1 font-mono text-xs break-all text-slate-400">{f.affected_url}</p>
+        {f.classification && (
+          <p className="mt-1 text-xs text-slate-400">
+            Evidence: {CLASSIFICATION_LABELS[f.classification]}: {CLASSIFICATION_HELP[f.classification]}
+          </p>
+        )}
+        {(f.fp_warnings?.length ?? 0) > 0 && (
+          <ul className="text-warn mt-2 list-disc pl-5 text-xs">
+            {f.fp_warnings!.map((w, i) => (
+              <li key={i}>{w}</li>
+            ))}
+          </ul>
+        )}
+        {(f.evidence_refs?.length ?? 0) > 0 && (
+          <p className="mt-1 font-mono text-[11px] text-slate-500">evidence refs: {f.evidence_refs!.join(", ")}</p>
+        )}
         <p className="mt-1 text-xs text-slate-500">
           #{f.id} · {program?.name ?? `program ${f.program_id}`} · source {f.source.replace("_", " ")}
           {f.check_id && ` (${f.check_id})`} · created {new Date(f.created_at).toLocaleString()}
@@ -375,24 +524,41 @@ function FindingView({
         )}
 
         <div className="mt-4 flex flex-wrap gap-2">
-          {f.status !== "confirmed" && (
-            <Button onClick={() => setStatus("confirmed")} disabled={!!busy} tone="secondary">
-              Confirm
+          {!["confirmed", "submitted", "resolved"].includes(f.status) && (
+            <Button
+              onClick={() => {
+                if (window.confirm("Confirm this finding? Only do this after you reproduced it yourself (evidence required)."))
+                  setStatus("confirmed");
+              }}
+              disabled={!!busy}
+              tone="secondary"
+            >
+              Confirm (human review)
             </Button>
           )}
-          {f.status !== "false_positive" && (
+          {["new", "potential"].includes(f.status) && (
+            <Button onClick={() => setStatus("needs_review")} disabled={!!busy} tone="secondary">
+              Needs review
+            </Button>
+          )}
+          {f.status !== "false_positive" && !["submitted", "resolved"].includes(f.status) && (
             <Button onClick={() => setStatus("false_positive")} disabled={!!busy} tone="secondary">
               False positive
             </Button>
           )}
-          {f.status !== "potential" && (
-            <Button onClick={() => setStatus("potential")} disabled={!!busy} tone="secondary">
-              Back to potential
+          {["false_positive", "duplicate"].includes(f.status) && (
+            <Button onClick={() => setStatus("needs_review")} disabled={!!busy} tone="secondary">
+              Re-open
             </Button>
           )}
           {f.status === "confirmed" && (
-            <Button onClick={() => setStatus("reported")} disabled={!!busy} tone="secondary">
-              Mark reported
+            <Button onClick={() => setStatus("submitted")} disabled={!!busy} tone="secondary">
+              Mark submitted
+            </Button>
+          )}
+          {["confirmed", "submitted"].includes(f.status) && (
+            <Button onClick={() => setStatus("resolved")} disabled={!!busy} tone="secondary">
+              Mark resolved
             </Button>
           )}
           {f.similar.length > 0 && f.status !== "duplicate" && (
@@ -436,6 +602,18 @@ function FindingView({
           <Section title="Steps to reproduce" text={f.steps_to_reproduce} />
           <Section title="Impact" text={f.impact} />
           <Section title="Remediation" text={f.remediation} />
+          <Section title="References" text={f.references} />
+          {f.details.hypothesis && (
+            <div className="border-warn/40 bg-warn/5 rounded-md border p-2 text-xs">
+              <div className="text-warn font-semibold">Unverified AI hypothesis</div>
+              <ul className="mt-1 list-disc space-y-0.5 pl-5 text-slate-300">
+                {f.details.hypothesis.fp_warnings.map((w, i) => (
+                  <li key={i}>{w}</li>
+                ))}
+              </ul>
+              <div className="mt-1 text-slate-500">Evidence references: {f.details.hypothesis.evidence_refs.join(" · ")}</div>
+            </div>
+          )}
         </Card>
       )}
 
@@ -549,6 +727,7 @@ function EditFinding({ f, onSaved }: { f: FindingDetail; onSaved: () => void }) 
     steps_to_reproduce: f.steps_to_reproduce ?? "",
     impact: f.impact ?? "",
     remediation: f.remediation ?? "",
+    references: f.references ?? "",
   });
   const [error, setError] = useState<string | null>(null);
   const set = (k: keyof typeof form) => (e: { target: { value: string } }) => setForm({ ...form, [k]: e.target.value });
@@ -595,7 +774,7 @@ function EditFinding({ f, onSaved }: { f: FindingDetail; onSaved: () => void }) 
           Affected URL
           <input className={inputClass} value={form.affected_url} onChange={set("affected_url")} />
         </label>
-        {(["description", "steps_to_reproduce", "impact", "remediation"] as const).map((k) => (
+        {(["description", "steps_to_reproduce", "impact", "remediation", "references"] as const).map((k) => (
           <label key={k} className="text-xs text-slate-400">
             {k.split("_").join(" ")}
             <textarea className={`${inputClass} h-28`} value={form[k]} onChange={set(k)} />

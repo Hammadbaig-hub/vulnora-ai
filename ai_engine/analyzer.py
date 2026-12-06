@@ -24,6 +24,7 @@ from ai_engine.providers import Provider, ProviderError
 from pydantic import ValidationError
 
 from ai_engine.schemas import AttackSurfaceAnalysis, Hypothesis, RawAnalysis
+from database.enums import Severity
 from evidence_collector.redaction import redact_text, redact_url
 from scope_manager.rules import Rule, evaluate
 
@@ -52,6 +53,43 @@ Hard rules:
 5. category must be one of the allowed enum values. confidence is 0..1 and should be low (<0.5) unless the
    data itself directly shows the issue.
 6. Reply with ONE JSON object only, matching the given schema."""
+
+
+_SEVERITY_FROM_PRIORITY = {"high": "medium", "medium": "low", "low": "info"}
+_FP_WARNINGS = {
+    "xss": "Reflection alone is not XSS: confirm the value reaches an executable context and is not encoded.",
+    "sqli": "Error messages or timing differences can be caused by input validation; never extract data to prove it.",
+    "idor": "Confirm with two of YOUR OWN accounts that another user's object is really returned.",
+    "open_redirect": "Redirects to the same site or an allow-listed domain are not vulnerabilities.",
+    "ssrf": "Only an inbound request to a server you control proves SSRF.",
+    "cors_misconfiguration": "Without Access-Control-Allow-Credentials the impact is usually low.",
+    "security_misconfiguration": "Missing headers are informational for most programs unless you show impact.",
+    "information_disclosure": "Version numbers alone are usually out of scope; show a concrete, exploitable issue.",
+    "authentication": "Rate limiting must be checked with a handful of attempts only; never brute force.",
+    "broken_access_control": "A 200 response is not proof: compare the content returned to different users.",
+}
+
+
+def enrich(hypotheses: list[Hypothesis], endpoints: list[EndpointInfo]) -> list[Hypothesis]:
+    """Add severity suggestion, false-positive warnings and evidence references (no new claims)."""
+    by_url = {e.url: e for e in endpoints}
+    out = []
+    for h in hypotheses:
+        sev = str(h.suggested_severity) if h.suggested_severity else _SEVERITY_FROM_PRIORITY[str(h.priority)]
+        if sev == "critical":
+            sev = "high"   # a model never gets to call something critical before a human verifies it
+        refs = list(dict.fromkeys(h.evidence_refs + [f"recon: {h.target_url}"]))
+        ep = by_url.get(h.target_url)
+        if ep is not None:
+            refs.append(f"endpoint category '{ep.category}'" + (f", HTTP {ep.status_code}" if ep.status_code else ""))
+        warnings = list(dict.fromkeys(h.fp_warnings + ([_FP_WARNINGS[str(h.category)]]
+                                                       if str(h.category) in _FP_WARNINGS else [])))
+        unverified = "Unverified hypothesis: nothing has been tested or confirmed."
+        if unverified not in warnings:
+            warnings.append(unverified)
+        out.append(h.model_copy(update={"suggested_severity": Severity(sev), "fp_warnings": warnings[:6],
+                                        "evidence_refs": [redact_text(r, 300) for r in refs[:8]]}))
+    return out
 
 
 @dataclass
@@ -138,7 +176,7 @@ def analyze_attack_surface(
     provider: Provider | None,
 ) -> AnalysisOutcome:
     started = time.monotonic()
-    candidates = rule_analyze(assets, endpoints)
+    candidates = enrich(rule_analyze(assets, endpoints), endpoints)
     rules_result = AttackSurfaceAnalysis(summary=rule_summary(assets, endpoints, candidates), hypotheses=candidates)
     stats = {"assets": len(assets), "endpoints": len(endpoints), "rule_candidates": len(candidates)}
 
@@ -176,4 +214,5 @@ def analyze_attack_surface(
         notes.append("the model returned no usable hypotheses; rule-based hypotheses shown instead")
         cleaned = AttackSurfaceAnalysis(summary=cleaned.summary or rules_result.summary, hypotheses=candidates)
     stats["sent_endpoints"] = min(len(endpoints), MAX_ENDPOINTS_TO_MODEL)
+    cleaned = cleaned.model_copy(update={"hypotheses": enrich(cleaned.hypotheses, endpoints)})
     return AnalysisOutcome(cleaned, engine, notes, int((time.monotonic() - started) * 1000), stats)

@@ -24,6 +24,30 @@
         "scripts/run_lab.sh"
       ],
       "port": 8081
+    },
+    {
+      "name": "verification-lab",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": [
+        "scripts/run_verification_lab.sh"
+      ],
+      "port": 8082
+    },
+    {
+      "name": "backend-demo",
+      "runtimeExecutable": "env",
+      "runtimeArgs": [
+        "BUGHUNTER_DATABASE_URL=sqlite:////tmp/claude-1000/-home-hammad-code-code-D-vulnora-AI/e9b5b645-e6ef-4668-a978-9c75693e1b0b/scratchpad/demo.db",
+        "BUGHUNTER_NETWORK_FEATURES_DEFAULT=true",
+        "BUGHUNTER_EVIDENCE_DIR=/tmp/claude-1000/-home-hammad-code-code-D-vulnora-AI/e9b5b645-e6ef-4668-a978-9c75693e1b0b/scratchpad/evidence",
+        ".venv/bin/uvicorn",
+        "backend.main:app",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "8000"
+      ],
+      "port": 8000
     }
   ]
 }

@@ -18,10 +18,74 @@ export const CATEGORY_NAMES: Record<string, string> = {
   session_management: "Session Management",
   cors_misconfiguration: "CORS Misconfiguration",
   server_side: "Server-side",
+  bola: "BOLA",
+  bfla: "BFLA",
+  privilege_escalation: "Privilege Escalation",
+  command_injection: "Command Injection",
+  ssti: "Template Injection (SSTI)",
+  ldap_injection: "LDAP Injection",
+  xml_injection: "XML Injection / XXE",
+  rce: "Remote Code Execution",
+  path_traversal: "Path Traversal",
+  password_recovery: "Password Recovery",
+  sensitive_data_exposure: "Sensitive Data Exposure",
+  excessive_data_exposure: "Excessive Data Exposure",
+  api_authentication: "API Authentication",
+  api_authorization: "API Authorization",
+  api_configuration: "API Configuration",
+};
+
+export const CLASSIFICATIONS = [
+  "verified_local_lab",
+  "needs_review",
+  "potential",
+  "hypothesis",
+  "informational",
+  "false_positive",
+] as const;
+
+export const CLASSIFICATION_LABELS: Record<string, string> = {
+  verified_local_lab: "Verified in Local Lab",
+  needs_review: "Needs Review",
+  potential: "Potential",
+  hypothesis: "Hypothesis",
+  informational: "Informational",
+  false_positive: "False Positive",
+};
+
+export const CLASSIFICATION_HELP: Record<string, string> = {
+  verified_local_lab: "Reproduced by an automated verifier against the synthetic local lab only.",
+  needs_review: "Evidence directly shows the behaviour, or evidence conflicts. A human must reproduce it.",
+  potential: "An indicator was observed in real evidence. Not verified.",
+  hypothesis: "Based only on URL / parameter patterns. A test idea, not a finding.",
+  informational: "Real observation without security impact on its own (or excluded by program policy).",
+  false_positive: "Filtered: the evidence contradicts it or only shows a generic error.",
 };
 
 export const SEVERITIES = ["critical", "high", "medium", "low", "info"] as const;
-export const FINDING_STATUSES = ["potential", "confirmed", "false_positive", "duplicate", "reported"] as const;
+export const FINDING_STATUSES = [
+  "new",
+  "needs_review",
+  "potential",
+  "confirmed",
+  "false_positive",
+  "duplicate",
+  "submitted",
+  "resolved",
+] as const;
+
+export const STATUS_LABELS: Record<string, string> = {
+  new: "New",
+  needs_review: "Needs review",
+  potential: "Potential",
+  confirmed: "Confirmed (human)",
+  false_positive: "False positive",
+  duplicate: "Duplicate",
+  submitted: "Submitted",
+  resolved: "Resolved",
+  draft: "Draft",
+  approved: "Approved",
+};
 
 export const VERDICT_LABELS: Record<string, string> = {
   likely_valid: "Likely valid",

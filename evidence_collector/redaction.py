@@ -65,11 +65,33 @@ def redact_text(text: str | None, max_length: int | None = None) -> str:
     return text
 
 
+_COOKIE_ATTRIBUTES = re.compile(
+    r"^\s*(path|domain|expires|max-age|secure|httponly|samesite|priority|partitioned)\b", re.I)
+
+
+def redact_set_cookie(value: str) -> str:
+    """Mask a cookie's value but keep its name and attributes (Secure, HttpOnly, SameSite, ...).
+
+    The attributes are needed to judge session security; they are never secret.
+    """
+    parts = str(value).split(";")
+    name = parts[0].split("=", 1)[0].strip()
+    if not re.fullmatch(r"[A-Za-z0-9!#$%&'*+.^_`|~-]{1,100}", name or ""):
+        return MASK
+    attributes = [p.strip() for p in parts[1:] if _COOKIE_ATTRIBUTES.match(p)]
+    attributes = [a.split("=", 1)[0] + ("=" + redact_text(a.split("=", 1)[1]) if "=" in a else "")
+                  for a in attributes]
+    return "; ".join([f"{name}={MASK}", *attributes])
+
+
 def redact_headers(headers: Mapping[str, str] | list[tuple[str, str]]) -> dict[str, str]:
     items = headers.items() if isinstance(headers, Mapping) else headers
     out: dict[str, str] = {}
     for name, value in items:
-        if name.lower() in SENSITIVE_HEADERS:
+        if name.lower() == "set-cookie":
+            masked = redact_set_cookie(value)
+            out[name] = f"{out[name]}, {masked}" if name in out else masked
+        elif name.lower() in SENSITIVE_HEADERS:
             out[name] = MASK
         else:
             out[name] = redact_text(str(value))

@@ -23,8 +23,11 @@ def _get_or_404(db: Session, program_id: int) -> Program:
 
 
 @router.get("", response_model=list[ProgramOut])
-def list_programs(db: Session = Depends(get_db)) -> list[Program]:
-    return list(db.scalars(select(Program).order_by(Program.created_at.desc())))
+def list_programs(include_archived: bool = False, db: Session = Depends(get_db)) -> list[Program]:
+    query = select(Program).order_by(Program.created_at.desc())
+    if not include_archived:
+        query = query.where(Program.archived.is_(False))
+    return list(db.scalars(query))
 
 
 @router.post("", response_model=ProgramOut, status_code=status.HTTP_201_CREATED)
@@ -42,6 +45,7 @@ def create_program(payload: ProgramCreate, db: Session = Depends(get_db)) -> Pro
         policy_notes=payload.policy_notes,
         max_requests_per_second=min(payload.max_requests_per_second, ceiling),
         platform_handle=payload.platform_handle,
+        description=payload.description,
     )
     db.add(program)
     db.flush()
@@ -77,6 +81,8 @@ def update_program(program_id: int, payload: ProgramUpdate, db: Session = Depend
         program.program_url = str(changes["program_url"]) if changes["program_url"] else None
     if "platform_handle" in changes:
         program.platform_handle = changes["platform_handle"] or None
+    if "description" in changes:
+        program.description = changes["description"] or None
     if "max_requests_per_second" in changes and changes["max_requests_per_second"] is not None:
         ceiling = get_settings().default_requests_per_second
         program.max_requests_per_second = min(changes["max_requests_per_second"], ceiling)
@@ -85,6 +91,8 @@ def update_program(program_id: int, payload: ProgramUpdate, db: Session = Depend
     if changes.get("extra_headers") is not None:
         program.extra_headers = changes["extra_headers"]
     if changes.get("is_active") is not None:
+        if changes["is_active"] and program.archived:
+            raise HTTPException(status_code=409, detail="Unarchive the program before activating it")
         program.is_active = changes["is_active"]
     if "policy_notes" in changes:
         program.policy_notes = changes["policy_notes"]
@@ -98,9 +106,28 @@ def update_program(program_id: int, payload: ProgramUpdate, db: Session = Depend
         details={
             k: (sorted(v) if k == "extra_headers" and v else v)
             for k, v in payload.model_dump(mode="json", exclude_unset=True).items()
-            if k not in ("policy_notes",)
+            if k not in ("policy_notes", "description")
         },
     )
+    return program
+
+
+@router.post("/{program_id}/archive", response_model=ProgramOut)
+def archive_program(program_id: int, db: Session = Depends(get_db)) -> Program:
+    """Hide the program and block all testing for it. Its data is kept."""
+    program = _get_or_404(db, program_id)
+    program.archived = True
+    program.is_active = False
+    audit.record(db, "program.archived", actor="user", target=program.name, program_id=program.id)
+    return program
+
+
+@router.post("/{program_id}/unarchive", response_model=ProgramOut)
+def unarchive_program(program_id: int, db: Session = Depends(get_db)) -> Program:
+    """Bring the program back. It stays inactive until you activate it."""
+    program = _get_or_404(db, program_id)
+    program.archived = False
+    audit.record(db, "program.unarchived", actor="user", target=program.name, program_id=program.id)
     return program
 
 
@@ -111,7 +138,7 @@ def program_summary(program_id: int, db: Session = Depends(get_db)) -> ProgramSu
     def count(model, *where) -> int:
         return db.scalar(select(func.count()).select_from(model).where(model.program_id == program_id, *where)) or 0
 
-    open_statuses = [FindingStatus.POTENTIAL, FindingStatus.CONFIRMED]
+    open_statuses = [FindingStatus.NEW, FindingStatus.NEEDS_REVIEW, FindingStatus.POTENTIAL, FindingStatus.CONFIRMED]
     return ProgramSummaryOut(
         program_id=program_id,
         scope_rules=count(ScopeRule),

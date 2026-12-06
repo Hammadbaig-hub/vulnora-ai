@@ -14,7 +14,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-from database.enums import FindingStatus
+from database.enums import HUMAN_CONFIRMED, FindingStatus
 from database.models import Evidence, Finding, Program
 from evidence_collector.redaction import redact_text, redact_url
 
@@ -52,6 +52,26 @@ CATEGORY_NAME = {
     "cors_misconfiguration": "CORS Misconfiguration", "server_side": "Server-side",
 }
 PLATFORMS = ("hackerone", "bugcrowd", "generic")
+
+# Marks a draft whose finding has not been confirmed by a human. Removed automatically
+# when the report is approved (which requires a confirmed finding).
+UNVERIFIED_MARK = "> **UNVERIFIED DRAFT**"
+UNVERIFIED_BANNER = (UNVERIFIED_MARK + " – this finding has NOT been confirmed by human review. "
+                     "Do not submit until you have reproduced it yourself.\n\n")
+
+
+def strip_unverified_banner(md: str) -> str:
+    return "\n".join(line for line in md.split("\n") if not line.startswith(UNVERIFIED_MARK)).lstrip("\n") \
+        if UNVERIFIED_MARK in md else md
+
+
+def _references(finding: Finding) -> str:
+    refs = [r.strip() for r in (redact_text(finding.reference_links or "")).splitlines() if r.strip()]
+    if finding.cwe and finding.cwe.startswith("CWE-"):
+        cwe_url = f"https://cwe.mitre.org/data/definitions/{finding.cwe[4:]}.html"
+        if cwe_url not in refs:
+            refs.append(cwe_url)
+    return "\n".join(f"- {r}" for r in refs)
 
 
 class ReportRefused(ValueError):
@@ -117,8 +137,10 @@ def build(finding: Finding, evidence: list[Evidence], program: Program, platform
         raise ReportRefused(f"finding is marked {finding.status}; reports are not generated for it")
 
     warnings: list[str] = []
-    if finding.status == FindingStatus.POTENTIAL:
-        warnings.append("Finding is still POTENTIAL: confirm it manually before submitting this report.")
+    verified = finding.status in HUMAN_CONFIRMED
+    if not verified:
+        warnings.append(f"Finding is '{finding.status}', not confirmed by human review: the draft is marked "
+                        "UNVERIFIED and cannot be approved or exported until you confirm the finding.")
     if not evidence:
         warnings.append("No evidence attached; triagers will likely close the report as not reproducible.")
     if not (finding.steps_to_reproduce or "").strip():
@@ -136,6 +158,8 @@ def build(finding: Finding, evidence: list[Evidence], program: Program, platform
     fix = redact_text(finding.remediation, 5000).strip()
     steps = _steps(finding.steps_to_reproduce)
     ev = _evidence_md(evidence)
+    refs = _references(finding)
+    banner = "" if verified else UNVERIFIED_BANNER
     generated = datetime.now(UTC).strftime("%Y-%m-%d")
     footer = (f"\n\n---\n_Prepared {generated} for {redact_text(program.name, 200)}. Tested only within the "
               "program's published scope, with read-only requests at a limited rate. "
@@ -144,20 +168,21 @@ def build(finding: Finding, evidence: list[Evidence], program: Program, platform
     if platform == "hackerone":
         weakness = f"{finding.cwe}: {category}" if finding.cwe else category
         md = (
-            f"# {title}\n\n"
-            f"**Asset:** `{url}`  \n**Weakness:** {weakness}  \n"
+            f"# {title}\n\n{banner}"
+            f"**Asset:** `{url}`  \n**Weakness:** {weakness}  \n**Category:** {category}  \n"
             f"**Severity:** {SEVERITY_LABEL.get(finding.severity, finding.severity)}\n\n"
             f"## Summary\n\n{description}\n\n"
             f"## Steps To Reproduce\n\n{steps}\n\n"
             f"## Supporting Material/References\n\n{ev}\n\n"
             f"## Impact\n\n{impact}\n"
             + (f"\n## Suggested Remediation\n\n{fix}\n" if fix else "")
+            + (f"\n## References\n\n{refs}\n" if refs else "")
             + footer
         )
     elif platform == "bugcrowd":
         md = (
-            f"# {title}\n\n"
-            f"**Target:** `{url}`  \n"
+            f"# {title}\n\n{banner}"
+            f"**Target:** `{url}`  \n**Category:** {category}  \n"
             f"**VRT:** {BUGCROWD_VRT.get(finding.category, category)}  \n"
             f"**Suggested priority:** {BUGCROWD_PRIORITY.get(finding.severity, 'P5')}"
             + (f"  \n**Weakness:** {finding.cwe}" if finding.cwe else "") + "\n\n"
@@ -166,17 +191,20 @@ def build(finding: Finding, evidence: list[Evidence], program: Program, platform
             f"## Impact\n\n{impact}\n\n"
             f"## Evidence\n\n{ev}\n"
             + (f"\n## Suggested Fix\n\n{fix}\n" if fix else "")
+            + (f"\n## References\n\n{refs}\n" if refs else "")
             + footer
         )
     else:
         md = (
-            f"# {title}\n\n"
+            f"# {title}\n\n{banner}"
             f"| | |\n|---|---|\n| Affected URL | `{url}` |\n| Category | {category} |\n"
+            f"| Verification | {'Confirmed by human review' if verified else 'UNVERIFIED'} |\n"
             f"| Severity | {SEVERITY_LABEL.get(finding.severity, finding.severity)} |\n"
             f"| CWE | {finding.cwe or 'n/a'} |\n| Confidence | {round((finding.confidence or 0) * 100)}% |\n\n"
             f"## Description\n\n{description}\n\n## Steps to reproduce\n\n{steps}\n\n"
             f"## Impact\n\n{impact}\n\n## Evidence\n\n{ev}\n"
             + (f"\n## Remediation\n\n{fix}\n" if fix else "")
+            + (f"\n## References\n\n{refs}\n" if refs else "")
             + footer
         )
     return Draft(title=title, platform=platform, markdown=md, warnings=warnings)
@@ -306,3 +334,94 @@ table{{border-collapse:collapse}} td{{border:1px solid #e5e7eb;padding:.3rem .6r
 {body}
 </body></html>
 """
+
+
+# ------------------------------------------------------------------------ PDF
+_FONT_DIRS = ("/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/dejavu", "/usr/share/fonts/TTF")
+
+
+def _find_fonts() -> dict[str, str] | None:
+    import os
+
+    for folder in _FONT_DIRS:
+        files = {"": "DejaVuSans.ttf", "B": "DejaVuSans-Bold.ttf", "M": "DejaVuSansMono.ttf"}
+        paths = {k: os.path.join(folder, v) for k, v in files.items()}
+        if all(os.path.isfile(p) for p in paths.values()):
+            return paths
+    return None
+
+
+def to_pdf(title: str, md: str) -> bytes:
+    """Render the report Markdown as a simple, print-ready PDF (text only, nothing executable)."""
+    from fpdf import FPDF
+
+    pdf = FPDF(format="A4")
+    pdf.set_auto_page_break(auto=True, margin=15)
+    pdf.set_title(title[:200])
+    pdf.set_creator("Vulnora AI Bug Hunter")
+    fonts = _find_fonts()
+    if fonts:
+        pdf.add_font("Body", "", fonts[""])
+        pdf.add_font("Body", "B", fonts["B"])
+        pdf.add_font("Mono", "", fonts["M"])
+        body, mono = "Body", "Mono"
+
+        def clean(t: str) -> str:
+            return t
+    else:  # core fonts only support Latin-1
+        body, mono = "Helvetica", "Courier"
+
+        def clean(t: str) -> str:
+            return t.replace("\u2013", "-").replace("\u2026", "...").encode("latin-1", "replace").decode("latin-1")
+
+    pdf.add_page()
+    width = pdf.w - pdf.l_margin - pdf.r_margin
+
+    def text(t: str, size: float = 10.5, style: str = "", font: str | None = None, h: float = 5.5) -> None:
+        pdf.set_font(font or body, style, size)
+        pdf.set_x(pdf.l_margin)
+        pdf.multi_cell(width, h, clean(t), wrapmode="CHAR" if font == mono else "WORD")
+
+    inline = re.compile(r"(\*\*|`|_(?=\S)|(?<=\S)_)")
+    lines = md.split("\n")
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        fence = re.match(r"^(`{3,})", line)
+        if fence:
+            code = []
+            i += 1
+            while i < len(lines) and lines[i].strip() != fence.group(1):
+                code.append(lines[i])
+                i += 1
+            pdf.set_fill_color(243, 244, 246)
+            pdf.set_font(mono, "", 8)
+            pdf.set_x(pdf.l_margin)
+            pdf.multi_cell(width, 4.2, clean("\n".join(code)) or " ", fill=True, wrapmode="CHAR")
+            pdf.ln(2)
+        elif m := re.match(r"^(#{1,6})\s+(.*)$", line):
+            level = len(m.group(1))
+            pdf.ln(2)
+            text(inline.sub("", m.group(2)), {1: 16, 2: 13}.get(level, 11.5), "B", h=7)
+            pdf.ln(1)
+        elif re.match(r"^\s*---+\s*$", line):
+            pdf.ln(2)
+            pdf.line(pdf.l_margin, pdf.get_y(), pdf.w - pdf.r_margin, pdf.get_y())
+            pdf.ln(2)
+        elif line.startswith("|"):
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            if not all(re.fullmatch(r":?-*:?", c) for c in cells):
+                text("   ".join(inline.sub("", c) for c in cells if c))
+        elif line.startswith(">"):
+            pdf.set_text_color(180, 30, 30)
+            text(inline.sub("", line.lstrip("> ")), style="B")
+            pdf.set_text_color(0, 0, 0)
+        elif m := re.match(r"^\s*([-*]|\d+[.)])\s+(.*)$", line):
+            bullet = "•" if m.group(1) in "-*" and fonts else (m.group(1) if m.group(1) not in "-*" else "-")
+            text(f"{bullet} {inline.sub('', m.group(2))}")
+        elif line.strip():
+            text(inline.sub("", line.rstrip("  ")))
+        else:
+            pdf.ln(2)
+        i += 1
+    return bytes(pdf.output())
